@@ -1,0 +1,2814 @@
+<!DOCTYPE html>
+<!-- DMWP offline build 2026-10-27 | no internet required at runtime | source: tools/client-profile.html | constants.js; state-manager.js -->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Client Profile | Defining Moments Wealth Planners</title>
+<script>/* inlined: constants.js */
+/**
+ * Financial Planning Dashboard - Centralized Constants
+ * All 2026 tax brackets, limits, and financial parameters
+ * Source: 2026 Key Numbers reference (IRS, SSA, CMS)
+ * Updated: January 2026
+ */
+
+const FinancialConstants = {
+    currentYear: 2026,
+    referenceVersion: '2026.10.13-d15', // Mileage and estate reference update only; not suite-wide certification.
+    // KSA79-32,119 and K-40ES2026; K40/ScheduleS instructions for elections/modifications.
+    // https://www.ksrevenue.gov/pdf/k-40es26.pdf ; https://www.ksrevenue.gov/incomebook25.html
+    kansas: {standard:{single:3605,mfj:8240,mfs:4120,hoh:6180},personal:{single:9160,mfj:18320,mfs:9160,hoh:9160},
+        exemption:2320,ageBlindSingle:850,ageBlindMarried:700,age:65,lowerRate:.052,upperRate:.0558,singleBreak:23000,jointBreak:46000},
+    // RSMo143.171; MO1040 lines6/12/13. Percentage BEFORE cap; final2026 form recheck pending.
+    // https://revisor.mo.gov/main/OneSection.aspx?section=143.171
+    missouriFederalDeduction: {tiers:[{max:25000,rate:0.35},{max:50000,rate:0.25},{max:100000,rate:0.15},{max:125000,rate:0.05},{max:Infinity,rate:0}],singleCap:5000,jointCap:10000},
+    // RSMo143.125: age62+ or Social Security disability; no income limit from2024.
+    // https://revisor.mo.gov/main/OneSection.aspx?section=143.125
+    missouriSocialSecurityAge: 62,
+    // MO-A Part3 SectionsA/B and RSMo143.124;2026 cap confirmed DOR pension FAQ.
+    // https://dor.mo.gov/faq/taxation/individual/pension.html
+    missouriPension: {publicCap:48967,privateCap:6000,privateIncomeLimit:{single:25000,hoh:25000,mfj:32000,mfs:16000,widow:25000}},
+    // P.L.119-21 section70114; 2026 Pub505, gambling losses (including covered expenses).
+    wageringLossDeductionRate: 0.90,
+    // Schedule SE line4c, ordinary annual method; church/optional methods require separate review.
+    ordinarySEMinimumEarnings: 400,
+    // Form8582 PartII: MFS apart all year, IRC469(i).
+    rentalMFSAllowance: 12500,
+    rentalMFSPhaseoutStart: 50000,
+    rentalAllowancePhaseoutRate: 0.50,
+    // IRC68(a), P.L.119-21 section70111: exact statutory fraction, not Pub505's rounded .054.
+    // https://www.govinfo.gov/content/pkg/PLAW-119publ21/pdf/PLAW-119publ21.pdf
+    itemizedReductionRate: 2 / 37,
+
+    // ===========================================
+    // DATA VINTAGE — single source of truth for the whole suite.
+    // Every tool should read constants from this file; nothing tax-year-
+    // specific belongs hardcoded inside a tool. Annual update = this file
+    // + tests/run-all.js green.
+    // ===========================================
+    meta: {
+        taxYear: 2026,
+        constantsVersion: '2026-10-11.work3',
+        implementationStatus: 'Phase 4 in progress; not a release. RMD/QBI constants and bounded federal deduction, AMT, capital-loss and Social Security helpers updated; see implementation register for unresolved scope.',
+        lastVerified: '2026-07-03',
+        sources: [
+            'Rev. Proc. 2025-32 (brackets, std deduction, LTCG, AMT, EITC) — https://www.irs.gov/pub/irs-drop/rp-25-32.pdf',
+            'IRS Pub 15-T (2026) (payroll withholding, Worksheet 1A) — https://www.irs.gov/publications/p15t',
+            'IRS Notice (2026 retirement plan limits); 2026 Key Numbers reference',
+            'SSA (wage base, COLA) — https://www.ssa.gov/oact/cola/'
+        ],
+        verificationNotes: 'HOH 32% bracket starts at $201,750 ($25 below Single) — several aggregators print this wrong; verify against the Rev. Proc. PDF. Withholding schedules cross-checked by derivation in tests/verify-tax-data.js.',
+
+        // Per-section citations — next year's audit is a checklist, not
+        // archaeology. Key = property on FinancialConstants.
+        sectionSources: {
+            federalBrackets: 'Rev. Proc. 2025-32 §4.01, Tables 1-4 (verified vs IRS PDF 2026-07-03)',
+            standardDeduction: 'Rev. Proc. 2025-32 §4.15; OBBBA senior deduction §70103',
+            capitalGainsBrackets: 'Rev. Proc. 2025-32 §4.03 (§1(h) maximum zero/15% rate amounts)',
+            payrollWithholding2026: 'IRS Pub 15-T (2026) p.11, Percentage Method for Automated Payroll Systems; cross-derived from Rev. Proc. 2025-32',
+            retirementLimits: 'IRS retirement plan limits notice for 2026 (Notice 2025-67 line); SECURE 2.0 §603 (Roth catch-up), §109 (60-63 catch-up); QCD: §408(d)(8) indexed',
+            healthcare: 'Rev. Proc. 2025-19 (HSA, 2026); Rev. Proc. 2025-32 (FSA)',
+            fica: 'SSA 2026 fact sheet (wage base); IRC §3101 (rates); §3101(b)(2) Additional Medicare thresholds (not indexed)',
+            amt: 'Rev. Proc. 2025-32 §4.11; OBBBA phaseout-rate change',
+            salt: 'OBBBA §70120 cap schedule + phase-down (year-varying through 2029)',
+            obbba: 'P.L. 119-21 (One Big Beautiful Bill Act), enacted 2025-07-04',
+            niit: 'IRC §1411 (thresholds not inflation-indexed)',
+            rmdFactors: 'IRS Pub 590-B, Uniform Lifetime + Joint Life tables (current tables effective 2022)',
+            capitalGainsRates: 'IRC §1(h)'
+        }
+    },
+
+    // ===========================================
+    // FEDERAL INCOME TAX BRACKETS 2026
+    // ===========================================
+    federalBrackets: {
+        single: [
+            { min: 0, max: 12400, rate: 0.10 },
+            { min: 12400, max: 50400, rate: 0.12 },
+            { min: 50400, max: 105700, rate: 0.22 },
+            { min: 105700, max: 201775, rate: 0.24 },
+            { min: 201775, max: 256225, rate: 0.32 },
+            { min: 256225, max: 640600, rate: 0.35 },
+            { min: 640600, max: Infinity, rate: 0.37 }
+        ],
+        mfj: [
+            { min: 0, max: 24800, rate: 0.10 },
+            { min: 24800, max: 100800, rate: 0.12 },
+            { min: 100800, max: 211400, rate: 0.22 },
+            { min: 211400, max: 403550, rate: 0.24 },
+            { min: 403550, max: 512450, rate: 0.32 },
+            { min: 512450, max: 768700, rate: 0.35 },
+            { min: 768700, max: Infinity, rate: 0.37 }
+        ],
+        mfs: [
+            { min: 0, max: 12400, rate: 0.10 },
+            { min: 12400, max: 50400, rate: 0.12 },
+            { min: 50400, max: 105700, rate: 0.22 },
+            { min: 105700, max: 201775, rate: 0.24 },
+            { min: 201775, max: 256225, rate: 0.32 },
+            { min: 256225, max: 384350, rate: 0.35 },
+            { min: 384350, max: Infinity, rate: 0.37 }
+        ],
+        hoh: [
+            { min: 0, max: 17700, rate: 0.10 },
+            { min: 17700, max: 67450, rate: 0.12 },
+            { min: 67450, max: 105700, rate: 0.22 },
+            // Rev. Proc. 2025-32, Table 2 (verified against the actual IRS PDF
+            // 2026-07-03): HOH 24% bracket ends at $201,750 — NOT $201,775.
+            // The single/MFS threshold is $201,775; HOH is $25 lower. Several
+            // secondary aggregators (incl. Tax Foundation) print $201,775 for
+            // HOH — that is wrong. Cite the Rev. Proc. itself.
+            { min: 105700, max: 201750, rate: 0.24 },
+            { min: 201750, max: 256200, rate: 0.32 },
+            { min: 256200, max: 640600, rate: 0.35 },
+            { min: 640600, max: Infinity, rate: 0.37 }
+        ]
+    },
+
+    // ===========================================
+    // STANDARD DEDUCTIONS 2026
+    // ===========================================
+    standardDeduction: {
+        single: 16100,
+        mfj: 32200,
+        mfs: 16100,
+        hoh: 24150,
+        dependent: 1350,
+        // Additional for blind or aged (65+)
+        additionalSingleHOH: 2050,
+        additionalMFJ: 1650,
+        // New senior deduction (age 65+)
+        seniorDeduction: 6000,  // Reduced by 6% of income over $75K single / $150K MFJ
+        seniorPhaseoutSingle: 75000,
+        seniorPhaseoutMFJ: 150000
+    },
+
+    // ===========================================
+    // CAPITAL GAINS TAX BRACKETS 2026
+    // ===========================================
+    // IRC1(h); Schedule D Tax Worksheet lines40/43. Not flat rates on all such gains.
+    // https://www.irs.gov/instructions/i1040sd
+    specialCapitalGainsRates: {unrecaptured: 0.25, collectibles: 0.28},
+    capitalGainsBrackets: {
+        single: [
+            { min: 0, max: 49450, rate: 0.00 },
+            { min: 49450, max: 545500, rate: 0.15 },
+            { min: 545500, max: Infinity, rate: 0.20 }
+        ],
+        mfj: [
+            { min: 0, max: 98900, rate: 0.00 },
+            { min: 98900, max: 613700, rate: 0.15 },
+            { min: 613700, max: Infinity, rate: 0.20 }
+        ],
+        mfs: [
+            { min: 0, max: 49450, rate: 0.00 },
+            { min: 49450, max: 306850, rate: 0.15 },
+            { min: 306850, max: Infinity, rate: 0.20 }
+        ],
+        hoh: [
+            { min: 0, max: 66200, rate: 0.00 },
+            { min: 66200, max: 579600, rate: 0.15 },
+            { min: 579600, max: Infinity, rate: 0.20 }
+        ]
+    },
+
+    // ===========================================
+    // FICA / PAYROLL TAXES 2026
+    // ===========================================
+    fica: {
+        socialSecurityRate: 0.062,
+        socialSecurityWageBase: 184500,  // Updated per 2026 Key Numbers
+        medicareRate: 0.0145,
+        medicareAdditionalRate: 0.009,
+        // Pub15: employer withholding threshold, independent of household filing status.
+        // https://www.irs.gov/publications/p15
+        medicareWithholdingThreshold: 200000,
+        medicareAdditionalThreshold: { single: 200000, mfj: 250000, mfs: 125000, hoh: 200000 }
+    },
+
+    // ===========================================
+    // RETIREMENT CONTRIBUTION LIMITS 2026
+    // ===========================================
+    retirementLimits: {
+        // 401(k), 403(b), 457(b), SAR-SEPs
+        elective401k: 24500,
+        catchUp401k: 8000,           // Age 50+
+        catchUp401kSuper: 11250,     // Ages 60-63 (SECURE 2.0)
+
+        // SIMPLE 401(k) and SIMPLE IRA
+        simple: 17000,
+        // Notice2025-67 p2: qualifying plans under408(p)(2)(E)(i)(I)/(II),414(v)(2)(B)(iii).
+        // https://www.irs.gov/pub/irs-drop/n-25-67.pdf
+        simpleEnhanced: 18100,
+        simpleEnhancedCatchUp: 3850,
+        simpleCatchUp: 4000,         // Age 50+
+        simpleCatchUpSuper: 5250,    // Ages 60-63
+
+        // SECURE 2.0 §603: mandatory Roth catch-up for high earners.
+        // Statutory test is prior-year FICA wages from the plan sponsor; Tax collects this separately.
+        rothCatchUpWageThreshold: 150000,  // 2026 indexed threshold
+
+        // Traditional and Roth IRA (combined)
+        // Pub. 590-A Worksheet 1-2 / Appendix B Worksheet 2 rounding and minimum.
+        iraDeductionRounding: 10,
+        iraPhaseoutMinimum: 200,
+        iraContribution: 7500,
+        iraCatchUp: 1100,            // Age 50+ (Updated to $1,100)
+
+        // IRA deduction phaseouts (covered by employer plan)
+        iraDeductionPhaseout: {
+            single: { start: 81000, end: 91000 },
+            mfj_covered: { start: 129000, end: 149000 },
+            mfj_spouse_covered: { start: 242000, end: 252000 },
+            mfs: { start: 0, end: 10000 }
+        },
+
+        // Roth IRA contribution phaseouts
+        rothPhaseout: {
+            single: { start: 153000, end: 168000 },
+            mfj: { start: 242000, end: 252000 },
+            mfs: { start: 0, end: 10000 }
+        },
+
+        // Qualified Charitable Distribution annual cap (age 70½+, per person)
+        // §408(d)(8), indexed; 2026 = $111,000
+        qcdLimit: 111000
+    },
+
+    // ===========================================
+    // HEALTH CARE 2026
+    // ===========================================
+    healthcare: {
+        // FSA
+        fsaHealthcare: 3400,
+
+        // HSA
+        hsaIndividual: 4400,
+        hsaFamily: 8750,
+        hsaCatchUp: 1000,  // Age 55+
+        // IRC223(f)(4)(C),223(b)(8)(B); Form8889 PartIII, Pub969 testing period.
+        hsaTestingFailureRate: 0.10,
+
+        // HDHP minimums/maximums
+        hdhpMinDeductibleIndividual: 1700,
+        hdhpMinDeductibleFamily: 3400,
+        hdhpMaxOOPIndividual: 8500,
+        hdhpMaxOOPFamily: 17000
+    },
+
+    // ===========================================
+    // SOCIAL SECURITY 2026
+    // ===========================================
+    // IRC 1211(b); Schedule D line 21. https://www.irs.gov/taxtopics/tc409
+    capitalLoss: { annualDeduction: 3000, annualDeductionMFS: 1500 },
+    socialSecurity: {
+        // IRC 86 / Pub. 915 Worksheet 1, lines 2, 14, 16 and 18.
+        lowerInclusionRate: 0.50,
+        upperInclusionRate: 0.85,
+        maxTaxableEarnings: 184500,  // Updated per 2026 Key Numbers
+        taxRate: 0.062,
+        fullRetirementAge: 67,
+        claimingFactors: {
+            62: 0.700, 63: 0.750, 64: 0.800, 65: 0.867,
+            66: 0.933, 67: 1.000, 68: 1.080, 69: 1.160, 70: 1.240
+        },
+        taxationThresholds: {
+            single: { lower: 25000, upper: 34000 },
+            mfj: { lower: 32000, upper: 44000 }
+        }
+    },
+
+    // ===========================================
+    // ESTATE & GIFT TAX 2026
+    // ===========================================
+    estateTax: {
+        federalExemption: 15000000,      // Updated to $15M per 2026 Key Numbers
+        gstExemption: 15000000,          // GST exemption (not portable)
+        topRate: 0.40,
+        annualGiftExclusion: 19000,
+        noncitizenSpouseGift: 194000,    // Updated per 2026 Key Numbers
+        // State estate tax thresholds
+        stateThresholds: {
+            // CT DRS 2026: https://portal.ct.gov/drs/individuals/individual-income-tax-portal/estate-and-gift-taxes/tax-information
+            'CT': 15000000,
+            // DC 2026 D-76: https://cfo.dc.gov/sites/default/files/dc/sites/otr/publication/attachments/2026_D-76_v1.0_final.pdf
+            'DC': 4988400, 'HI': 5490000, 'IL': 4000000,
+            // Maine 2026: https://www.maine.gov/revenue/taxes/income-estate-tax/estate-tax-706me
+            'ME': 7160000, 'MD': 5000000, 'MA': 2000000, 'MN': 3000000,
+            // NY 2026 basic exclusion: https://www.tax.ny.gov/pit/estate/etidx.htm
+            'NY': 7350000, 'OR': 1000000,
+            // RI 2026: https://tax.ri.gov/sites/g/files/xkgbur541/files/2026-01/ADV_2026_02_Tax-Changes.pdf
+            'RI': 1838056, 'VT': 5000000,
+            'WA': null // No single annual threshold. Use getStateEstateThreshold(state, dateOfDeath).
+        },
+        // RCW 83.100.020(1)(a)(ix)-(x), date-of-death applicable exclusion:
+        // https://app6.leg.wa.gov/rcw/default.aspx?cite=83.100.020
+        stateThresholdPeriods: { WA: [
+            { from: '2026-01-01', through: '2026-06-30', amount: 3076000 },
+            { from: '2026-07-01', through: '2026-12-31', amount: 3000000 }
+        ] },
+        referenceNote: '2026 reference thresholds only; not estate-tax liability, filing eligibility, portability, or state credit/cliff calculations.'
+    },
+
+    // ===========================================
+    // AMT PARAMETERS 2026
+    // ===========================================
+    amt: {
+        exemption: {
+            single: 90100,
+            hoh: 90100,
+            mfj: 140200,
+            mfs: 70100
+        },
+        phaseoutThreshold: {
+            single: 500000,
+            hoh: 500000,
+            mfj: 1000000,
+            mfs: 500000
+        },
+        // 26% up to $244,500 ($122,250 MFS), 28% above
+        // IRC 55(b)(1), Form 6251 lines 7/18/39.
+        lowerRate: 0.26,
+        upperRate: 0.28,
+        breakpoint: 244500,
+        breakpointMFS: 122250,
+        // OBBBA (2026+): exemption phases out at 50 cents per dollar over the
+        // threshold (accelerated from the prior 25%). Thresholds reset to
+        // $500k single / $1M MFJ per Rev. Proc. 2025-32.
+        phaseoutRate: 0.50
+    },
+
+    // ===========================================
+    // EDUCATION 2026
+    // ===========================================
+    education: {
+        lifetimeLearningCredit: {
+            max: 2000,
+            phaseout: {
+                single: { start: 80000, end: 90000 },
+                mfj: { start: 160000, end: 180000 }
+            }
+        },
+        americanOpportunityCredit: {
+            max: 2500,
+            phaseout: {
+                single: { start: 80000, end: 90000 },
+                mfj: { start: 160000, end: 180000 }
+            }
+        },
+        studentLoanInterestDeduction: {
+            max: 2500,
+            phaseout: {
+                single: { start: 85000, end: 100000 },
+                mfj: { start: 175000, end: 205000 }
+            }
+        },
+        savingsBondExclusion: {
+            phaseout: {
+                single: { start: 101800, end: 116800 },
+                mfj: { start: 152650, end: 182650 }
+            }
+        }
+    },
+
+    // ===========================================
+    // RMD FACTORS - Table III (Uniform Lifetime Table - IRS Pub 590-B)
+    // ===========================================
+    rmdFactors: {
+        72: 27.4, 73: 26.5, 74: 25.5, 75: 24.6, 76: 23.7, 77: 22.9,
+        78: 22.0, 79: 21.1, 80: 20.2, 81: 19.4, 82: 18.5,
+        83: 17.7, 84: 16.8, 85: 16.0, 86: 15.2, 87: 14.4,
+        88: 13.7, 89: 12.9, 90: 12.2, 91: 11.5, 92: 10.8,
+        93: 10.1, 94: 9.5, 95: 8.9, 96: 8.4, 97: 7.8,
+        98: 7.3, 99: 6.8, 100: 6.4, 101: 6.0, 102: 5.6,
+        103: 5.2, 104: 4.9, 105: 4.6, 106: 4.3, 107: 4.1,
+        108: 3.9, 109: 3.7, 110: 3.5, 111: 3.4, 112: 3.3,
+        113: 3.1, 114: 3.0, 115: 2.9, 116: 2.8, 117: 2.7,
+        118: 2.5, 119: 2.3, 120: 2.0
+    },
+
+    // ===========================================
+    // RMD FACTORS - Table II (Joint and Last Survivor - IRS Pub 590-B)
+    // Used when spouse is sole beneficiary AND more than 10 years younger
+    // Keys are "ownerAge-spouseAge" format
+    // ===========================================
+    // P2-001 corrections: https://www.irs.gov/publications/p590b Appendix B, Table II.
+    // Full table selection/range behavior has separate open findings.
+    rmdJointFactors: {
+        // Owner Age 70
+        '70-40': 46.1, '70-41': 45.2, '70-42': 44.3, '70-43': 43.3, '70-44': 42.4, '70-45': 41.5, '70-46': 40.6, '70-47': 39.7, '70-48': 38.8,
+        '70-49': 38.0, '70-50': 37.1, '70-51': 36.2, '70-52': 35.4, '70-53': 34.6, '70-54': 33.8, '70-55': 33.0, '70-56': 32.2, '70-57': 31.4,
+        '70-58': 30.7, '70-59': 29.9, '70-60': 29.2, '70-61': 28.5, '70-62': 27.9, '70-63': 27.2, '70-64': 26.6, '70-65': 26.0, '70-66': 25.4, '70-67': 24.9, '70-68': 24.3, '70-69': 23.9,
+        // Owner Age 71
+        '71-40': 46.1, '71-41': 45.1, '71-42': 44.2, '71-43': 43.3, '71-44': 42.4, '71-45': 41.5, '71-46': 40.6, '71-47': 39.7, '71-48': 38.8,
+        '71-49': 37.9, '71-50': 37.0, '71-51': 36.1, '71-52': 35.3, '71-53': 34.5, '71-54': 33.6, '71-55': 32.8, '71-56': 32.0, '71-57': 31.2,
+        '71-58': 30.5, '71-59': 29.7, '71-60': 29.0, '71-61': 28.3, '71-62': 27.6, '71-63': 26.9, '71-64': 26.3, '71-65': 25.7, '71-66': 25.1, '71-67': 24.5, '71-68': 24.0, '71-69': 23.4,
+        // Owner Age 72
+        '72-40': 46.0, '72-41': 45.1, '72-42': 44.2, '72-43': 43.2, '72-44': 42.3, '72-45': 41.4, '72-46': 40.5, '72-47': 39.6, '72-48': 38.7,
+        '72-49': 37.8, '72-50': 36.9, '72-51': 36.0, '72-52': 35.2, '72-53': 34.3, '72-54': 33.5, '72-55': 32.7, '72-56': 31.9, '72-57': 31.1,
+        '72-58': 30.3, '72-59': 29.5, '72-60': 28.8, '72-61': 28.1, '72-62': 27.4,
+        // Owner Age 73
+        '73-40': 46.0, '73-41': 45.1, '73-42': 44.1, '73-43': 43.2, '73-44': 42.3, '73-45': 41.4, '73-46': 40.4, '73-47': 39.5, '73-48': 38.6,
+        '73-49': 37.7, '73-50': 36.8, '73-51': 36.0, '73-52': 35.1, '73-53': 34.2, '73-54': 33.4, '73-55': 32.6, '73-56': 31.7, '73-57': 30.9,
+        '73-58': 30.1, '73-59': 29.4, '73-60': 28.6, '73-61': 27.9, '73-62': 27.2, '73-63': 26.5,
+        // Owner Age 74
+        '74-40': 46.0, '74-41': 45.0, '74-42': 44.1, '74-43': 43.2, '74-44': 42.2, '74-45': 41.3, '74-46': 40.4, '74-47': 39.5, '74-48': 38.6,
+        '74-49': 37.7, '74-50': 36.8, '74-51': 35.9, '74-52': 35.0, '74-53': 34.1, '74-54': 33.3, '74-55': 32.4, '74-56': 31.6, '74-57': 30.8,
+        '74-58': 30.0, '74-59': 29.2, '74-60': 28.4, '74-61': 27.7, '74-62': 27.0, '74-63': 26.2, '74-64': 25.5,
+        // Owner Age 75
+        '75-40': 45.9, '75-41': 45.0, '75-42': 44.1, '75-43': 43.1, '75-44': 42.2, '75-45': 41.3, '75-46': 40.3, '75-47': 39.4, '75-48': 38.5,
+        '75-49': 37.6, '75-50': 36.7, '75-51': 35.8, '75-52': 34.9, '75-53': 34.1 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '75-54': 33.2, '75-55': 32.4 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '75-56': 31.5, '75-57': 30.7,
+        '75-58': 29.9 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '75-59': 29.1 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '75-60': 28.3, '75-61': 27.5, '75-62': 26.8, '75-63': 26.1, '75-64': 25.3, '75-65': 24.6,
+        // Owner Age 76
+        '76-40': 45.9, '76-41': 45.0, '76-42': 44.0, '76-43': 43.1, '76-44': 42.2, '76-45': 41.2, '76-46': 40.3, '76-47': 39.4, '76-48': 38.5,
+        '76-49': 37.5, '76-50': 36.6, '76-51': 35.7, '76-52': 34.9 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '76-53': 34.0 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '76-54': 33.1, '76-55': 32.3 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '76-56': 31.4, '76-57': 30.6 /* P2-001: IRS Pub 590-B, Appendix B Table II */,
+        '76-58': 29.8 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '76-59': 29.0 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '76-60': 28.2 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '76-61': 27.4 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '76-62': 26.6 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '76-63': 25.9 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '76-64': 25.2 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '76-65': 24.4 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '76-66': 23.7 /* P2-001: IRS Pub 590-B, Appendix B Table II */,
+        // Owner Age 77
+        '77-40': 45.9, '77-41': 45.0, '77-42': 44.0, '77-43': 43.1, '77-44': 42.1, '77-45': 41.2, '77-46': 40.3, '77-47': 39.3, '77-48': 38.4,
+        '77-49': 37.5, '77-50': 36.6, '77-51': 35.7 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '77-52': 34.8, '77-53': 33.9, '77-54': 33.0, '77-55': 32.2 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '77-56': 31.3 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '77-57': 30.5 /* P2-001: IRS Pub 590-B, Appendix B Table II */,
+        '77-58': 29.7 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '77-59': 28.8 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '77-60': 28.0 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '77-61': 27.3 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '77-62': 26.5 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '77-63': 25.7 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '77-64': 25.0 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '77-65': 24.3 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '77-66': 23.5 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '77-67': 22.9 /* P2-001: IRS Pub 590-B, Appendix B Table II */,
+        // Owner Age 78
+        '78-40': 45.9, '78-41': 44.9, '78-42': 44.0, '78-43': 43.0, '78-44': 42.1, '78-45': 41.2, '78-46': 40.2, '78-47': 39.3, '78-48': 38.4,
+        '78-49': 37.5, '78-50': 36.5, '78-51': 35.6, '78-52': 34.7, '78-53': 33.9 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '78-54': 33.0 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '78-55': 32.1 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '78-56': 31.2, '78-57': 30.4 /* P2-001: IRS Pub 590-B, Appendix B Table II */,
+        '78-58': 29.6 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '78-59': 28.7, '78-60': 27.9, '78-61': 27.1, '78-62': 26.4 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '78-63': 25.6 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '78-64': 24.8 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '78-65': 24.1 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '78-66': 23.4 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '78-67': 22.7 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '78-68': 22.0 /* P2-001: IRS Pub 590-B, Appendix B Table II */,
+        // Owner Age 79
+        '79-40': 45.9, '79-41': 44.9, '79-42': 44.0, '79-43': 43.0, '79-44': 42.1, '79-45': 41.1, '79-46': 40.2, '79-47': 39.3, '79-48': 38.3,
+        '79-49': 37.4, '79-50': 36.5, '79-51': 35.6, '79-52': 34.7, '79-53': 33.8, '79-54': 32.9, '79-55': 32.0, '79-56': 31.2 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '79-57': 30.3,
+        '79-58': 29.5, '79-59': 28.7 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '79-60': 27.8, '79-61': 27.0, '79-62': 26.2, '79-63': 25.5, '79-64': 24.7, '79-65': 23.9, '79-66': 23.2, '79-67': 22.5, '79-68': 21.8, '79-69': 21.1,
+        // Owner Age 80
+        '80-40': 45.9, '80-41': 44.9, '80-42': 43.9, '80-43': 43.0, '80-44': 42.1, '80-45': 41.1, '80-46': 40.2, '80-47': 39.2, '80-48': 38.3,
+        '80-49': 37.4, '80-50': 36.5, '80-51': 35.5, '80-52': 34.6, '80-53': 33.7, '80-54': 32.9, '80-55': 32.0, '80-56': 31.1, '80-57': 30.3,
+        '80-58': 29.4, '80-59': 28.6, '80-60': 27.8, '80-61': 26.9, '80-62': 26.1, '80-63': 25.3, '80-64': 24.6, '80-65': 23.8, '80-66': 23.1, '80-67': 22.3, '80-68': 21.6, '80-69': 20.9, '80-70': 20.2,
+        // Owner Age 81
+        '81-40': 45.8, '81-41': 44.9, '81-42': 43.9, '81-43': 43.0, '81-44': 42.0, '81-45': 41.1, '81-46': 40.1, '81-47': 39.2, '81-48': 38.3,
+        '81-49': 37.3, '81-50': 36.4, '81-51': 35.5, '81-52': 34.6, '81-53': 33.7, '81-54': 32.8, '81-55': 31.9, '81-56': 31.1, '81-57': 30.2,
+        '81-58': 29.3, '81-59': 28.5, '81-60': 27.7, '81-61': 26.9, '81-62': 26.0, '81-63': 25.2, '81-64': 24.5, '81-65': 23.7, '81-66': 22.9, '81-67': 22.2, '81-68': 21.5, '81-69': 20.7, '81-70': 20.0, '81-71': 19.4 /* P2-001: IRS Pub 590-B, Appendix B Table II */,
+        // Owner Age 82
+        '82-40': 45.8, '82-41': 44.9, '82-42': 43.9, '82-43': 43.0, '82-44': 42.0, '82-45': 41.1, '82-46': 40.1, '82-47': 39.2, '82-48': 38.3,
+        '82-49': 37.3, '82-50': 36.4, '82-51': 35.5, '82-52': 34.6, '82-53': 33.7, '82-54': 32.8, '82-55': 31.9, '82-56': 31.0, '82-57': 30.1,
+        '82-58': 29.3, '82-59': 28.4, '82-60': 27.6, '82-61': 26.8, '82-62': 26.0, '82-63': 25.2, '82-64': 24.4, '82-65': 23.6, '82-66': 22.8, '82-67': 22.1, '82-68': 21.3, '82-69': 20.6, '82-70': 19.9, '82-71': 19.2, '82-72': 18.5,
+        // Owner Age 83-92
+        '83-50': 36.4, '83-51': 35.4, '83-52': 34.5, '83-53': 33.6, '83-54': 32.7, '83-55': 31.8, '83-56': 31.0, '83-57': 30.1,
+        '83-58': 29.2, '83-59': 28.4, '83-60': 27.5, '83-61': 26.7, '83-62': 25.9, '83-63': 25.1, '83-64': 24.3, '83-65': 23.5, '83-66': 22.7, '83-67': 22.0, '83-68': 21.2, '83-69': 20.5, '83-70': 19.7, '83-71': 19.0, '83-72': 18.3, '83-73': 17.7,
+        '84-50': 36.3, '84-51': 35.4, '84-52': 34.5, '84-53': 33.6, '84-54': 32.7, '84-55': 31.8, '84-56': 30.9, '84-57': 30.0,
+        '84-58': 29.2, '84-59': 28.3, '84-60': 27.5, '84-61': 26.7, '84-62': 25.8, '84-63': 25.0, '84-64': 24.2, '84-65': 23.4, '84-66': 22.6, '84-67': 21.9, '84-68': 21.1, '84-69': 20.4, '84-70': 19.6, '84-71': 18.9, '84-72': 18.2, '84-73': 17.5, '84-74': 16.8,
+        '85-50': 36.3, '85-51': 35.4, '85-52': 34.5, '85-53': 33.6, '85-54': 32.7, '85-55': 31.8, '85-56': 30.9, '85-57': 30.0,
+        '85-58': 29.1, '85-59': 28.3, '85-60': 27.4, '85-61': 26.6, '85-62': 25.8, '85-63': 25.0 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '85-64': 24.1, '85-65': 23.3, '85-66': 22.6 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '85-67': 21.8, '85-68': 21.0, '85-69': 20.3, '85-70': 19.5, '85-71': 18.8, '85-72': 18.1, '85-73': 17.4, '85-74': 16.7, '85-75': 16.0,
+        '86-50': 36.3, '86-51': 35.4, '86-52': 34.5, '86-53': 33.5, '86-54': 32.6, '86-55': 31.7, '86-56': 30.9 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '86-57': 30.0,
+        '86-58': 29.1, '86-59': 28.2, '86-60': 27.4, '86-61': 26.6 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '86-62': 25.7, '86-63': 24.9, '86-64': 24.1, '86-65': 23.3, '86-66': 22.5, '86-67': 21.7, '86-68': 20.9, '86-69': 20.2, '86-70': 19.4, '86-71': 18.7, '86-72': 17.9, '86-73': 17.2, '86-74': 16.5, '86-75': 15.9, '86-76': 15.2,
+        '87-50': 36.3, '87-51': 35.4, '87-52': 34.4, '87-53': 33.5, '87-54': 32.6, '87-55': 31.7, '87-56': 30.8, '87-57': 29.9,
+        '87-58': 29.1, '87-59': 28.2, '87-60': 27.4, '87-61': 26.5, '87-62': 25.7, '87-63': 24.9, '87-64': 24.0, '87-65': 23.2, '87-66': 22.4, '87-67': 21.6, '87-68': 20.9 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '87-69': 20.1, '87-70': 19.3, '87-71': 18.6, '87-72': 17.8, '87-73': 17.1, '87-74': 16.4, '87-75': 15.7, '87-76': 15.1, '87-77': 14.4,
+        '88-50': 36.3, '88-51': 35.3, '88-52': 34.4, '88-53': 33.5, '88-54': 32.6, '88-55': 31.7, '88-56': 30.8, '88-57': 29.9,
+        '88-58': 29.0, '88-59': 28.2, '88-60': 27.3, '88-61': 26.5, '88-62': 25.6, '88-63': 24.8, '88-64': 24.0, '88-65': 23.2, '88-66': 22.4, '88-67': 21.6, '88-68': 20.8, '88-69': 20.0, '88-70': 19.2, '88-71': 18.5, '88-72': 17.7, '88-73': 17.0, '88-74': 16.3, '88-75': 15.6, '88-76': 14.9, '88-77': 14.3, '88-78': 13.7,
+        '89-50': 36.3, '89-51': 35.3, '89-52': 34.4, '89-53': 33.5, '89-54': 32.6, '89-55': 31.7, '89-56': 30.8, '89-57': 29.9,
+        '89-58': 29.0, '89-59': 28.2 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '89-60': 27.3, '89-61': 26.4, '89-62': 25.6, '89-63': 24.8, '89-64': 24.0 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '89-65': 23.1, '89-66': 22.3, '89-67': 21.5, '89-68': 20.7, '89-69': 20.0, '89-70': 19.2, '89-71': 18.4, '89-72': 17.7, '89-73': 16.9, '89-74': 16.2, '89-75': 15.5, '89-76': 14.8, '89-77': 14.2, '89-78': 13.5, '89-79': 12.9,
+        '90-50': 36.3, '90-51': 35.3, '90-52': 34.4, '90-53': 33.5, '90-54': 32.6, '90-55': 31.7, '90-56': 30.8, '90-57': 29.9,
+        '90-58': 29.0, '90-59': 28.1, '90-60': 27.3, '90-61': 26.4, '90-62': 25.6, '90-63': 24.7, '90-64': 23.9, '90-65': 23.1, '90-66': 22.3, '90-67': 21.5, '90-68': 20.7, '90-69': 19.9, '90-70': 19.1, '90-71': 18.4, '90-72': 17.6, '90-73': 16.9, '90-74': 16.1, '90-75': 15.4, '90-76': 14.8, '90-77': 14.1, '90-78': 13.4, '90-79': 12.8, '90-80': 12.2,
+        '91-50': 36.2, '91-51': 35.3, '91-52': 34.4, '91-53': 33.5, '91-54': 32.5, '91-55': 31.6, '91-56': 30.7, '91-57': 29.9,
+        '91-58': 29.0, '91-59': 28.1, '91-60': 27.3, '91-61': 26.4, '91-62': 25.6, '91-63': 24.7, '91-64': 23.9, '91-65': 23.1, '91-66': 22.3, '91-67': 21.5, '91-68': 20.7, '91-69': 19.9, '91-70': 19.1, '91-71': 18.3, '91-72': 17.5, '91-73': 16.8, '91-74': 16.1, '91-75': 15.3, '91-76': 14.6, '91-77': 14.0, '91-78': 13.3, '91-79': 12.7, '91-80': 12.1, '91-81': 11.5,
+        '92-50': 36.2, '92-51': 35.3, '92-52': 34.4, '92-53': 33.5, '92-54': 32.5, '92-55': 31.6, '92-56': 30.7, '92-57': 29.8,
+        '92-58': 29.0 /* P2-001: IRS Pub 590-B, Appendix B Table II */, '92-59': 28.1, '92-60': 27.2, '92-61': 26.4, '92-62': 25.5, '92-63': 24.7, '92-64': 23.9, '92-65': 23.0, '92-66': 22.2, '92-67': 21.4, '92-68': 20.6, '92-69': 19.8, '92-70': 19.0, '92-71': 18.3, '92-72': 17.5, '92-73': 16.7, '92-74': 16.0, '92-75': 15.3, '92-76': 14.6, '92-77': 13.9, '92-78': 13.2, '92-79': 12.6, '92-80': 11.9,
+        // Owner Age 93
+        '93-60': 27.2, '93-61': 26.4, '93-62': 25.5, '93-63': 24.7, '93-64': 23.8, '93-65': 23.0, '93-66': 22.2, '93-67': 21.4, '93-68': 20.6, '93-69': 19.8, '93-70': 19.0, '93-71': 18.2, '93-72': 17.4, '93-73': 16.7, '93-74': 15.9, '93-75': 15.2, '93-76': 14.5, '93-77': 13.8, '93-78': 13.1, '93-79': 12.5, '93-80': 11.9, '93-81': 11.3, '93-82': 10.7, '93-83': 10.1,
+        // Owner Age 94
+        '94-60': 27.2, '94-61': 26.3, '94-62': 25.5, '94-63': 24.7, '94-64': 23.8, '94-65': 23.0, '94-66': 22.2, '94-67': 21.4, '94-68': 20.6, '94-69': 19.8, '94-70': 19.0, '94-71': 18.2, '94-72': 17.4, '94-73': 16.6, '94-74': 15.9, '94-75': 15.2, '94-76': 14.4, '94-77': 13.7, '94-78': 13.1, '94-79': 12.4, '94-80': 11.8, '94-81': 11.2, '94-82': 10.6, '94-83': 10.0, '94-84': 9.5,
+        // Owner Age 95
+        '95-60': 27.2, '95-61': 26.3, '95-62': 25.5, '95-63': 24.6, '95-64': 23.8, '95-65': 23.0, '95-66': 22.2, '95-67': 21.4, '95-68': 20.6, '95-69': 19.7, '95-70': 18.9, '95-71': 18.2, '95-72': 17.4, '95-73': 16.6, '95-74': 15.9, '95-75': 15.1, '95-76': 14.4, '95-77': 13.7, '95-78': 13.0, '95-79': 12.3, '95-80': 11.7, '95-81': 11.1, '95-82': 10.5, '95-83': 9.9, '95-84': 9.4, '95-85': 8.9,
+        // Owner Age 96
+        '96-60': 27.2, '96-61': 26.3, '96-62': 25.5, '96-63': 24.6, '96-64': 23.8, '96-65': 23.0, '96-66': 22.2, '96-67': 21.3, '96-68': 20.5, '96-69': 19.7, '96-70': 18.9, '96-71': 18.1, '96-72': 17.4, '96-73': 16.6, '96-74': 15.8, '96-75': 15.1, '96-76': 14.3, '96-77': 13.6, '96-78': 12.9, '96-79': 12.3, '96-80': 11.6, '96-81': 11.0, '96-82': 10.4, '96-83': 9.9, '96-84': 9.3, '96-85': 8.8, '96-86': 8.4,
+        // Owner Age 97
+        '97-60': 27.2, '97-61': 26.3, '97-62': 25.5, '97-63': 24.6, '97-64': 23.8, '97-65': 23.0, '97-66': 22.1, '97-67': 21.3, '97-68': 20.5, '97-69': 19.7, '97-70': 18.9, '97-71': 18.1, '97-72': 17.3, '97-73': 16.6, '97-74': 15.8, '97-75': 15.0, '97-76': 14.3, '97-77': 13.6, '97-78': 12.9, '97-79': 12.2, '97-80': 11.6, '97-81': 11.0, '97-82': 10.4, '97-83': 9.8, '97-84': 9.2, '97-85': 8.7, '97-86': 8.3, '97-87': 7.8,
+        // Owner Age 98
+        '98-60': 27.2, '98-61': 26.3, '98-62': 25.5, '98-63': 24.6, '98-64': 23.8, '98-65': 22.9, '98-66': 22.1, '98-67': 21.3, '98-68': 20.5, '98-69': 19.7, '98-70': 18.9, '98-71': 18.1, '98-72': 17.3, '98-73': 16.5, '98-74': 15.8, '98-75': 15.0, '98-76': 14.3, '98-77': 13.6, '98-78': 12.9, '98-79': 12.2, '98-80': 11.5, '98-81': 10.9, '98-82': 10.3, '98-83': 9.7, '98-84': 9.2, '98-85': 8.7, '98-86': 8.2, '98-87': 7.7, '98-88': 7.3,
+        // Owner Age 99
+        '99-60': 27.2, '99-61': 26.3, '99-62': 25.4, '99-63': 24.6, '99-64': 23.8, '99-65': 22.9, '99-66': 22.1, '99-67': 21.3, '99-68': 20.5, '99-69': 19.7, '99-70': 18.9, '99-71': 18.1, '99-72': 17.3, '99-73': 16.5, '99-74': 15.7, '99-75': 15.0, '99-76': 14.3, '99-77': 13.5, '99-78': 12.8, '99-79': 12.2, '99-80': 11.5, '99-81': 10.9, '99-82': 10.2, '99-83': 9.7, '99-84': 9.1, '99-85': 8.6, '99-86': 8.1, '99-87': 7.6, '99-88': 7.2, '99-89': 6.8,
+        // Owner Age 100
+        '100-70': 18.9, '100-71': 18.1, '100-72': 17.3, '100-73': 16.5, '100-74': 15.7, '100-75': 15.0, '100-76': 14.2, '100-77': 13.5, '100-78': 12.8, '100-79': 12.1, '100-80': 11.5, '100-81': 10.8, '100-82': 10.2, '100-83': 9.6, '100-84': 9.1, '100-85': 8.5, '100-86': 8.0, '100-87': 7.6, '100-88': 7.2, '100-89': 6.8, '100-90': 6.4,
+        // Owner Age 101
+        '101-70': 18.9, '101-71': 18.1, '101-72': 17.3, '101-73': 16.5, '101-74': 15.7, '101-75': 15.0, '101-76': 14.2, '101-77': 13.5, '101-78': 12.8, '101-79': 12.1, '101-80': 11.4, '101-81': 10.8, '101-82': 10.2, '101-83': 9.6, '101-84': 9.0, '101-85': 8.5, '101-86': 8.0, '101-87': 7.5, '101-88': 7.1, '101-89': 6.7, '101-90': 6.3, '101-91': 6.0,
+        // Owner Age 102
+        '102-70': 18.8, '102-71': 18.0, '102-72': 17.3, '102-73': 16.5, '102-74': 15.7, '102-75': 14.9, '102-76': 14.2, '102-77': 13.5, '102-78': 12.8, '102-79': 12.1, '102-80': 11.4, '102-81': 10.8, '102-82': 10.1, '102-83': 9.6, '102-84': 9.0, '102-85': 8.5, '102-86': 8.0, '102-87': 7.5, '102-88': 7.0, '102-89': 6.6, '102-90': 6.3, '102-91': 5.9, '102-92': 5.6,
+        // Owner Age 103
+        '103-70': 18.8, '103-71': 18.0, '103-72': 17.3, '103-73': 16.5, '103-74': 15.7, '103-75': 14.9, '103-76': 14.2, '103-77': 13.5, '103-78': 12.8, '103-79': 12.1, '103-80': 11.4, '103-81': 10.7, '103-82': 10.1, '103-83': 9.5, '103-84': 9.0, '103-85': 8.4, '103-86': 7.9, '103-87': 7.4, '103-88': 7.0, '103-89': 6.6, '103-90': 6.2, '103-91': 5.9, '103-92': 5.5, '103-93': 5.2,
+        // Owner Age 104
+        '104-70': 18.8, '104-71': 18.0, '104-72': 17.2, '104-73': 16.5, '104-74': 15.7, '104-75': 14.9, '104-76': 14.2, '104-77': 13.5, '104-78': 12.7, '104-79': 12.0, '104-80': 11.4, '104-81': 10.7, '104-82': 10.1, '104-83': 9.5, '104-84': 8.9, '104-85': 8.4, '104-86': 7.9, '104-87': 7.4, '104-88': 7.0, '104-89': 6.6, '104-90': 6.2, '104-91': 5.8, '104-92': 5.5, '104-93': 5.2, '104-94': 4.9,
+        // Owner Age 105
+        '105-70': 18.8, '105-71': 18.0, '105-72': 17.2, '105-73': 16.5, '105-74': 15.7, '105-75': 14.9, '105-76': 14.2, '105-77': 13.4, '105-78': 12.7, '105-79': 12.0, '105-80': 11.4, '105-81': 10.7, '105-82': 10.1, '105-83': 9.5, '105-84': 8.9, '105-85': 8.4, '105-86': 7.9, '105-87': 7.4, '105-88': 6.9, '105-89': 6.5, '105-90': 6.1, '105-91': 5.8, '105-92': 5.4, '105-93': 5.1, '105-94': 4.9, '105-95': 4.6,
+        // Owner Age 106
+        '106-70': 18.8, '106-71': 18.0, '106-72': 17.2, '106-73': 16.5, '106-74': 15.7, '106-75': 14.9, '106-76': 14.2, '106-77': 13.4, '106-78': 12.7, '106-79': 12.0, '106-80': 11.4, '106-81': 10.7, '106-82': 10.1, '106-83': 9.5, '106-84': 8.9, '106-85': 8.4, '106-86': 7.9, '106-87': 7.4, '106-88': 6.9, '106-89': 6.5, '106-90': 6.1, '106-91': 5.8, '106-92': 5.4, '106-93': 5.1, '106-94': 4.8, '106-95': 4.6, '106-96': 4.3,
+        // Owner Age 107
+        '107-70': 18.8, '107-71': 18.0, '107-72': 17.2, '107-73': 16.5, '107-74': 15.7, '107-75': 14.9, '107-76': 14.2, '107-77': 13.4, '107-78': 12.7, '107-79': 12.0, '107-80': 11.4, '107-81': 10.7, '107-82': 10.1, '107-83': 9.5, '107-84': 8.9, '107-85': 8.4, '107-86': 7.9, '107-87': 7.4, '107-88': 6.9, '107-89': 6.5, '107-90': 6.1, '107-91': 5.8, '107-92': 5.4, '107-93': 5.1, '107-94': 4.8, '107-95': 4.6, '107-96': 4.3, '107-97': 4.1,
+        // Owner Age 108
+        '108-70': 18.8, '108-71': 18.0, '108-72': 17.2, '108-73': 16.5, '108-74': 15.7, '108-75': 14.9, '108-76': 14.2, '108-77': 13.4, '108-78': 12.7, '108-79': 12.0, '108-80': 11.4, '108-81': 10.7, '108-82': 10.1, '108-83': 9.5, '108-84': 8.9, '108-85': 8.4, '108-86': 7.8, '108-87': 7.4, '108-88': 6.9, '108-89': 6.5, '108-90': 6.1, '108-91': 5.7, '108-92': 5.4, '108-93': 5.1, '108-94': 4.8, '108-95': 4.5, '108-96': 4.3, '108-97': 4.1, '108-98': 3.9,
+        // Owner Age 109
+        '109-70': 18.8, '109-71': 18.0, '109-72': 17.2, '109-73': 16.4, '109-74': 15.7, '109-75': 14.9, '109-76': 14.2, '109-77': 13.4, '109-78': 12.7, '109-79': 12.0, '109-80': 11.3, '109-81': 10.7, '109-82': 10.1, '109-83': 9.5, '109-84': 8.9, '109-85': 8.4, '109-86': 7.8, '109-87': 7.4, '109-88': 6.9, '109-89': 6.5, '109-90': 6.1, '109-91': 5.7, '109-92': 5.4, '109-93': 5.1, '109-94': 4.8, '109-95': 4.5, '109-96': 4.3, '109-97': 4.1, '109-98': 3.9, '109-99': 3.7
+    },
+
+    rmdStartAge: 73,
+
+    // Helper: Get RMD start age based on birth year (SECURE 2.0 & Legacy SECURE 1.0)
+    getRMDStartAge: function (birthYear) {
+        if (birthYear < 1949) return 70.5;
+        if (birthYear === 1949 || birthYear === 1950) return 72;
+        if (birthYear >= 1951 && birthYear <= 1959) return 73;
+        return 75; // 1960 and later
+    },
+
+    // Helper: Look up Joint and Last Survivor factor
+    getJointRMDFactor: function (ownerAge, spouseAge) {
+        const key = `${ownerAge}-${spouseAge}`;
+        if (this.rmdJointFactors[key]) {
+            return this.rmdJointFactors[key];
+        }
+        // Opus review 2026-10-11 (P2-023): Pub. 590-B Table II uses the actual ages. A missing
+        // pair returns null so callers can fall back explicitly and flag it, rather than
+        // silently substituting a different spouse age.
+        return null;
+    },
+
+    // ===========================================
+    // RMD FACTORS - Table I (Single Life Expectancy - IRS Pub 590-B)
+    // Used for inherited IRA beneficiary RMD calculations
+    // ===========================================
+    rmdSingleLifeFactors: {
+        0: 84.6, 1: 83.7, 2: 82.8, 3: 81.8, 4: 80.8,
+        5: 79.8, 6: 78.8, 7: 77.9, 8: 76.9, 9: 75.9,
+        10: 74.9, 11: 73.9, 12: 72.9, 13: 71.9, 14: 70.9,
+        15: 69.9, 16: 69.0, 17: 68.0, 18: 67.0, 19: 66.0,
+        20: 65.0, 21: 64.1, 22: 63.1, 23: 62.1, 24: 61.1,
+        25: 60.2, 26: 59.2, 27: 58.2, 28: 57.3, 29: 56.3,
+        30: 55.3, 31: 54.4, 32: 53.4, 33: 52.5, 34: 51.5,
+        35: 50.5, 36: 49.6, 37: 48.6, 38: 47.7, 39: 46.7,
+        40: 45.7, 41: 44.8, 42: 43.8, 43: 42.9, 44: 41.9,
+        45: 41.0, 46: 40.0, 47: 39.0, 48: 38.1, 49: 37.1,
+        50: 36.2, 51: 35.3, 52: 34.3, 53: 33.4, 54: 32.5,
+        55: 31.6, 56: 30.6, 57: 29.8, 58: 28.9, 59: 28.0,
+        60: 27.1, 61: 26.2, 62: 25.4, 63: 24.5, 64: 23.7,
+        65: 22.9, 66: 22.0, 67: 21.2, 68: 20.4, 69: 19.6,
+        70: 18.8, 71: 18.0, 72: 17.2, 73: 16.4, 74: 15.6,
+        75: 14.8, 76: 14.1, 77: 13.3, 78: 12.6, 79: 11.9,
+        80: 11.2, 81: 10.5, 82: 9.9, 83: 9.3, 84: 8.7,
+        85: 8.1, 86: 7.6, 87: 7.1, 88: 6.6, 89: 6.1,
+        90: 5.7, 91: 5.3, 92: 4.9, 93: 4.6, 94: 4.3,
+        95: 4.0, 96: 3.7, 97: 3.4, 98: 3.2, 99: 3.0,
+        100: 2.8, 101: 2.6, 102: 2.5, 103: 2.3, 104: 2.2,
+        105: 2.1, 106: 2.1, 107: 2.1, 108: 2.0, 109: 2.0,
+        110: 2.0, 111: 2.0, 112: 2.0, 113: 1.9, 114: 1.9,
+        115: 1.8, 116: 1.8, 117: 1.6, 118: 1.4, 119: 1.1,
+        120: 1.0
+    },
+
+    // Helper: Get Single Life Expectancy factor for beneficiary RMDs
+    getSingleLifeFactor: function (age) {
+        const clampedAge = Math.max(0, Math.min(age, 120));
+        return this.rmdSingleLifeFactors[clampedAge] || 1.0;
+    },
+
+    // ===========================================
+    // SELF-EMPLOYMENT TAX 2026
+    // ===========================================
+    selfEmployment: {
+        ssTaxRate: 0.124,           // 12.4% Social Security
+        medicareTaxRate: 0.029,      // 2.9% Medicare
+        totalRate: 0.153,            // 15.3% combined
+        netEarningsFactor: 0.9235,   // 92.35% of gross is taxable
+        deductionFactor: 0.5         // 50% of SE tax is deductible
+    },
+
+    // ===========================================
+    // NIIT (Net Investment Income Tax)
+    // ===========================================
+    niit: {
+        rate: 0.038,
+        threshold: { single: 200000, mfj: 250000, mfs: 125000, hoh: 200000 }
+    },
+
+    // ===========================================
+    // MILEAGE RATES 2026
+    // ===========================================
+    mileage: {
+        // Deliberately no single annual business/medical/moving rate; use date lookup.
+        business: null, medical: null, moving: null,
+        charitable: 0.14, // IRC 170(i), unchanged throughout 2026.
+        version: '2026.10.13',
+        periods: [
+            // IRS Notice 2026-10 sections 3/7: https://www.irs.gov/pub/irs-drop/n-26-10.pdf
+            { from: '2026-01-01', through: '2026-06-30', label: 'Jan 1–Jun 30', business: 0.725, medical: 0.205, moving: 0.205, charitable: 0.14 },
+            // IRS Announcement 2026-11, p.49: https://www.irs.gov/pub/irs-irbs/irb26-29.pdf
+            { from: '2026-07-01', through: '2026-12-31', label: 'Jul 1–Dec 31', business: 0.76, medical: 0.235, moving: 0.235, charitable: 0.14 }
+        ]
+    },
+    // Strict calendar-date inputs avoid silently applying 2026 values to another year.
+    requireReferenceDate2026: function (date) {
+        if (typeof date !== 'string' || !/^2026-\d{2}-\d{2}$/.test(date)) throw new RangeError('Enter a 2026 date as YYYY-MM-DD.');
+        const parsed = new Date(date + 'T00:00:00Z');
+        if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) throw new RangeError('Invalid 2026 calendar date.');
+        return date;
+    },
+    getMileageRates: function (expenseDate, allowancePaymentDate) {
+        const expense = this.requireReferenceDate2026(expenseDate);
+        // Announcement 2026-11: increased allowance rate requires BOTH dates July 1+.
+        const payment = allowancePaymentDate === undefined ? expense : this.requireReferenceDate2026(allowancePaymentDate);
+        const effective = expense < payment ? expense : payment;
+        return { ...this.mileage.periods.find(p => effective >= p.from && effective <= p.through) };
+    },
+    getStateEstateThreshold: function (state, dateOfDeath) {
+        const date = this.requireReferenceDate2026(dateOfDeath);
+        const periods = Object.prototype.hasOwnProperty.call(this.estateTax.stateThresholdPeriods, state)
+            ? this.estateTax.stateThresholdPeriods[state] : null;
+        return periods ? periods.find(p => date >= p.from && date <= p.through).amount
+            : (Object.prototype.hasOwnProperty.call(this.estateTax.stateThresholds, state) ? this.estateTax.stateThresholds[state] : null);
+    },
+
+    // ===========================================
+    // SALT DEDUCTION LIMITS (OBBBA 2026)
+    // ===========================================
+    salt: {
+        limit: 40400,           // Standard SALT cap (2026: $40,400, +1%/yr through 2029)
+        limitMFS: 20200,        // Married Filing Separately
+        phasedownThreshold: 505000,    // 2026: $505,000 (OBBBA indexes +1%/yr from $500k in 2025)
+        phasedownThresholdMFS: 252500, // Half of joint threshold
+        phasedownRate: 0.30,
+        phasedownFloor: 10000
+    },
+
+    // ===========================================
+    // CHILD TAX CREDIT (OBBBA 2026)
+    // ===========================================
+    childTaxCredit: {
+        amount: 2200,
+        phaseoutThresholdMFJ: 400000,   // Statutory, not indexed
+        phaseoutThresholdOther: 200000, // Statutory, not indexed
+        phaseoutRatePer1000: 50
+    },
+
+    // ===========================================
+    // IRMAA THRESHOLDS 2026 (Medicare Part B)
+    // ===========================================
+    irmaa: {
+        standardPremium: 202.90,
+        thresholds: {
+            single: [
+                { magiMax: 109000, surcharge: 0.0, totalPremium: 202.9 },
+                { magiMax: 137000, surcharge: 81.2, totalPremium: 284.1 },
+                { magiMax: 171000, surcharge: 202.9, totalPremium: 405.8 },
+                { magiMax: 205000, surcharge: 324.6, totalPremium: 527.5 },
+                { magiMax: 500000, surcharge: 446.3, totalPremium: 649.2, exclusiveMax: true },
+                { magiMax: Infinity, surcharge: 487.0, totalPremium: 689.9 }
+            ],
+            mfj: [
+                { magiMax: 218000, surcharge: 0.0, totalPremium: 202.9 },
+                { magiMax: 274000, surcharge: 81.2, totalPremium: 284.1 },
+                { magiMax: 342000, surcharge: 202.9, totalPremium: 405.8 },
+                { magiMax: 410000, surcharge: 324.6, totalPremium: 527.5 },
+                { magiMax: 750000, surcharge: 446.3, totalPremium: 649.2, exclusiveMax: true },
+                { magiMax: Infinity, surcharge: 487.0, totalPremium: 689.9 }
+            ],
+            mfs: [
+                { magiMax: 109000, surcharge: 0.0, totalPremium: 202.9 },
+                { magiMax: 391000, surcharge: 446.3, totalPremium: 649.2, exclusiveMax: true },
+                { magiMax: Infinity, surcharge: 487.0, totalPremium: 689.9 }
+            ],
+            hoh: [
+                { magiMax: 109000, surcharge: 0.0, totalPremium: 202.9 },
+                { magiMax: 137000, surcharge: 81.2, totalPremium: 284.1 },
+                { magiMax: 171000, surcharge: 202.9, totalPremium: 405.8 },
+                { magiMax: 205000, surcharge: 324.6, totalPremium: 527.5 },
+                { magiMax: 500000, surcharge: 446.3, totalPremium: 649.2, exclusiveMax: true },
+                { magiMax: Infinity, surcharge: 487.0, totalPremium: 689.9 }
+            ]
+        }
+    },
+
+    // ===========================================
+    // SOCIAL SECURITY EARNINGS TEST 2026
+    // ===========================================
+    // Source: https://www.ssa.gov/OACT/COLA/rtea.html (2026 amounts, checked 2026-09-23).
+    ssEarningsTest: {
+        underFRALimit: 24480,       // Earnings limit for full year under FRA
+        fraYearLimit: 65160,        // Earnings limit in year reaching FRA
+        reductionRateUnderFRA: 2,   // $1 withheld per $2 over limit
+        reductionRateFRAYear: 3     // $1 withheld per $3 over limit
+    },
+
+    // ===========================================
+    // OBBBA DEDUCTIONS 2026 (One Big Beautiful Bill Act)
+    // ===========================================
+    obbba: {
+        // Schedule 1-A lines 11, 19, 28: $1,000 phaseout increments.
+        phaseoutIncrement: 1000,
+        // Senior (65+) Additional Deduction
+        senior65Plus: {
+            amount: 6000,
+            phaseoutThresholdSingle: 75000,
+            phaseoutThresholdMFJ: 150000,
+            phaseoutRate: 0.06
+        },
+        // Tips Deduction
+        tips: {
+            maxDeduction: 25000,
+            phaseoutThresholdSingleHOH: 150000,
+            phaseoutThresholdMFJ: 300000,
+            phaseoutRate: 0.10
+        },
+        // Overtime Deduction
+        overtime: {
+            maxSingleHOH: 12500,
+            maxMFJ: 25000,
+            phaseoutThresholdSingleHOH: 150000,
+            phaseoutThresholdMFJ: 300000,
+            phaseoutRate: 0.10
+        },
+        // Auto Loan Interest Deduction
+        autoLoanInterest: {
+            maxDeduction: 10000,
+            phaseoutThresholdSingle: 100000,
+            phaseoutThresholdMFJ: 200000,
+            phaseoutRate: 0.20
+        }
+    },
+
+    // ===========================================
+    // SECTION 415 LIMITS 2026
+    // ===========================================
+    section415: {
+        totalDCLimit: 72000,        // 415(c) total defined contribution limit
+        compensationLimit: 360000   // 401(a)(17) compensation limit
+    },
+
+    // ===========================================
+    // PAYROLL WITHHOLDING TABLES 2026 (IRS Pub 15-T Worksheet 1A)
+    // Used by Cash Flow Calculator for federal withholding estimates
+    // Source: IRS Publication 15-T (2026), "2026 Percentage Method Tables for
+    //         Automated Payroll Systems...", page 11.
+    // Last verified: 2026-07-03. MFJ (both schedules) and Single/MFS rows
+    //   confirmed directly against Pub 15-T; ALL brackets (incl. HOH) confirmed
+    //   against the actual Rev. Proc. 2025-32 PDF, Tables 1-4; all six schedules
+    //   additionally cross-checked by derivation (STANDARD = brackets shifted by
+    //   stdDed − deduction adjustment; CHECKBOX = halved brackets + stdDed/2).
+    // CAUTION (HOH): the HOH 32% bracket starts at $201,750 — $25 below the
+    //   Single/MFS threshold. Some secondary sources (Tax Foundation among
+    //   them) print $201,775 for HOH; that is wrong. When re-verifying in
+    //   future years, use the Rev. Proc. PDF itself, not aggregators.
+    // ===========================================
+    payrollWithholding2026: {
+        // Standard deduction adjustment for withholding (Worksheet 1A, Line 1g)
+        // If Step 2 box is NOT checked, subtract this from annualized wages;
+        // if the box IS checked, subtract 0.
+        standardDeductionAdjustment: {
+            mfj: 12900,
+            single: 8600,
+            mfs: 8600,
+            hoh: 8600
+        },
+
+        // Tax Brackets: { limit, base, rate, excess }
+        // limit  = column B "But less than" (use Infinity for the last row)
+        // base   = column C "tentative amount to withhold"
+        // rate   = column D marginal rate (decimal)
+        // excess = column E "of the amount that ... exceeds"
+        tables: {
+            // STANDARD Withholding Rate Schedules (Step 2 box NOT checked)
+            standard: {
+                mfj: [
+                    { limit: 19300, base: 0, rate: 0.00, excess: 0 },
+                    { limit: 44100, base: 0, rate: 0.10, excess: 19300 },
+                    { limit: 120100, base: 2480, rate: 0.12, excess: 44100 },
+                    { limit: 230700, base: 11600, rate: 0.22, excess: 120100 },
+                    { limit: 422850, base: 35932, rate: 0.24, excess: 230700 },
+                    { limit: 531750, base: 82048, rate: 0.32, excess: 422850 },
+                    { limit: 788000, base: 116896, rate: 0.35, excess: 531750 },
+                    { limit: Infinity, base: 206583.50, rate: 0.37, excess: 788000 }
+                ],
+                single: [
+                    { limit: 7500, base: 0, rate: 0.00, excess: 0 },
+                    { limit: 19900, base: 0, rate: 0.10, excess: 7500 },
+                    { limit: 57900, base: 1240, rate: 0.12, excess: 19900 },
+                    { limit: 113200, base: 5800, rate: 0.22, excess: 57900 },
+                    { limit: 209275, base: 17966, rate: 0.24, excess: 113200 },
+                    { limit: 263725, base: 41024, rate: 0.32, excess: 209275 },
+                    { limit: 648100, base: 58448, rate: 0.35, excess: 263725 },
+                    { limit: Infinity, base: 192979.25, rate: 0.37, excess: 648100 }
+                ],
+                hoh: [
+                    // VERIFIED 2026-07-03 against Rev. Proc. 2025-32, Table 2 (IRS PDF):
+                    // the HOH 32% bracket starts at taxable $201,750 (NOT $201,775 as
+                    // some aggregators print), so the withholding boundary is
+                    // $201,750 + $15,550 = $217,300. A 2026-07-01 edit briefly
+                    // "corrected" these cells to $217,325 based on Tax Foundation's
+                    // table — that was wrong; reverted to the IRS values.
+                    { limit: 15550, base: 0, rate: 0.00, excess: 0 },
+                    { limit: 33250, base: 0, rate: 0.10, excess: 15550 },
+                    { limit: 83000, base: 1770, rate: 0.12, excess: 33250 },
+                    { limit: 121250, base: 7740, rate: 0.22, excess: 83000 },
+                    { limit: 217300, base: 16155, rate: 0.24, excess: 121250 },
+                    { limit: 271750, base: 39207, rate: 0.32, excess: 217300 },
+                    { limit: 656150, base: 56631, rate: 0.35, excess: 271750 },
+                    { limit: Infinity, base: 191171, rate: 0.37, excess: 656150 }
+                ]
+            },
+            // Form W-4, Step 2, Checkbox Withholding Rate Schedules
+            // (Use when the 2020+ Form W-4 Step 2 box IS checked.)
+            checkbox: {
+                mfj: [
+                    { limit: 16100, base: 0, rate: 0.00, excess: 0 },
+                    { limit: 28500, base: 0, rate: 0.10, excess: 16100 },
+                    { limit: 66500, base: 1240, rate: 0.12, excess: 28500 },
+                    { limit: 121800, base: 5800, rate: 0.22, excess: 66500 },
+                    { limit: 217875, base: 17966, rate: 0.24, excess: 121800 },
+                    { limit: 272325, base: 41024, rate: 0.32, excess: 217875 },
+                    { limit: 400450, base: 58448, rate: 0.35, excess: 272325 },
+                    { limit: Infinity, base: 103291.75, rate: 0.37, excess: 400450 }
+                ],
+                single: [
+                    { limit: 8050, base: 0, rate: 0.00, excess: 0 },
+                    { limit: 14250, base: 0, rate: 0.10, excess: 8050 },
+                    { limit: 33250, base: 620, rate: 0.12, excess: 14250 },
+                    { limit: 60900, base: 2900, rate: 0.22, excess: 33250 },
+                    { limit: 108938, base: 8983, rate: 0.24, excess: 60900 },
+                    { limit: 136163, base: 20512, rate: 0.32, excess: 108938 },
+                    { limit: 328350, base: 29224, rate: 0.35, excess: 136163 },
+                    { limit: Infinity, base: 96489.63, rate: 0.37, excess: 328350 }
+                ],
+                hoh: [
+                    // VERIFIED 2026-07-03 against Rev. Proc. 2025-32, Table 2:
+                    // checkbox rows use halved brackets, so the 24%→32% boundary is
+                    // $201,750/2 + $12,075 = $112,950 exactly. (A 2026-07-01 edit
+                    // briefly changed this to $112,963 based on a wrong secondary
+                    // source; reverted to the IRS-derived values.)
+                    { limit: 12075, base: 0, rate: 0.00, excess: 0 },
+                    { limit: 20925, base: 0, rate: 0.10, excess: 12075 },
+                    { limit: 45800, base: 885, rate: 0.12, excess: 20925 },
+                    { limit: 64925, base: 3870, rate: 0.22, excess: 45800 },
+                    { limit: 112950, base: 8077.50, rate: 0.24, excess: 64925 },
+                    { limit: 140175, base: 19603.50, rate: 0.32, excess: 112950 },
+                    { limit: 332375, base: 28315.50, rate: 0.35, excess: 140175 },
+                    { limit: Infinity, base: 95585.50, rate: 0.37, excess: 332375 }
+                ]
+            }
+        }
+    },
+
+    // ===========================================
+    // TAX CALCULATION CONSTANTS
+    // ===========================================
+    taxCalculationRates: {
+        medicalExpenseAGIFloor: 0.075,      // 7.5% of AGI
+        charitableContributionLimit: 0.60,  // 60% of AGI max
+        seNetEarningsFactor: 0.9235,        // 92.35% of gross SE income
+        seDeductionFactor: 0.5,             // 50% of SE tax deductible
+        sepPlanContributionRateMax: 0.25, // Pub560 ch5: employer plan rate; reduced rate = r/(1+r). https://www.irs.gov/publications/p560
+        sepIraContributionRate: 0.20,       // 20% of net earnings
+        amtPhaseoutRate: 0.50               // OBBBA 2026: 50 cents per dollar over threshold (was 25%)
+    },
+
+    // ===========================================
+    // QBI DEDUCTION (Section 199A) 2026
+    // ===========================================
+    // Source: https://www.irs.gov/pub/irs-drop/rp-25-32.pdf §4.26 (2026).
+    qbi: {
+        deductionRate: 0.20,  // 20% deduction
+        // ScheduleD(Form8995-A) lines3/5; IRC199A(b)(7).
+        // https://www.irs.gov/pub/irs-pdf/f8995ad.pdf
+        patronIncomeRate: 0.09,
+        patronWageRate: 0.50,
+        // Form 8995-A lines 5, 6 and 8 / IRC 199A(b)(2).
+        wageRate: 0.50,
+        combinedWageRate: 0.25,
+        propertyRate: 0.025,
+        // OBBBA: minimum $400 QBI deduction for taxpayers with >= $1,000 of
+        // active qualified business income (2026, indexed thereafter)
+        minimumDeduction: 400,
+        minimumDeductionIncomeFloor: 1000,
+        thresholds: {
+            single: { min: 201750, max: 276750 },   // P2-002: Rev. Proc. 2025-32 §4.26, all other returns
+            mfj: { min: 403500, max: 553500 },
+            mfs: { min: 201775, max: 276775 },
+            hoh: { min: 201750, max: 276750 }       // P2-002: Rev. Proc. 2025-32 §4.26, all other returns
+        }
+    },
+
+    // ===========================================
+    // PASSIVE ACTIVITY LOSS LIMITS (Statutory)
+    // ===========================================
+    passiveActivityLoss: {
+        agiPhaseout: { min: 100000, max: 150000 },
+        maxDeduction: 25000
+    }
+};
+
+// ===========================================
+// UTILITY FUNCTIONS
+// ===========================================
+const TaxCalculator = {
+    // Arkansas AR1000F instructions lines18A/B: own military exclusion consumes own $6000 room.
+    calculateArkansasRetirement: function ({cap,filingStatus='single',pensionIncome1=0,pensionIncome2=0,
+        qualified1=0,qualified2=0,military1=0,military2=0}) {
+        const review=[],owner=(income,qualified,military,id)=>{
+            const valid=[income,qualified,military].every(v=>Number.isFinite(v)&&v>=0)&&qualified+military<=income+1e-6;
+            if(!valid)review.push('Arkansas person '+id+': retirement classifications exceed taxable1099-R income or are invalid; classified deductions withheld.');
+            const militaryDeduction=valid?military:0;
+            const civilianDeduction=valid?Math.min(qualified,Math.max(0,cap-militaryDeduction)):0;
+            return {militaryDeduction,civilianDeduction,total:militaryDeduction+civilianDeduction};
+        };
+        const owners=[owner(pensionIncome1,qualified1,military1,1)];
+        if(filingStatus==='mfj')owners.push(owner(pensionIncome2,qualified2,military2,2));
+        return {owners,total:owners.reduce((sum,o)=>sum+o.total,0),review};
+    },
+    // 36 M.R.S.5122(2)(M-2,M-3); 2025 Schedule1S P1-P10; 2026 cap from1040ES-ME.
+    // The indexed 2026 phaseout start is intentionally not inferred: advisor-reviewed input required.
+    calculateMaineRetirement: function ({policy,federalAGI,filingStatus='single',phaseoutStart=null,
+        pensionIncome1=0,pensionIncome2=0,nonMilitary1=0,nonMilitary2=0,military1=0,military2=0,
+        benefits1=0,benefits2=0,railroad1=0,railroad2=0}) {
+        const review=[],n=v=>Number.isFinite(v)?Math.max(0,v):0;
+        const reviewed=Number.isFinite(phaseoutStart)&&phaseoutStart>=0;
+        const phaseoutFraction=reviewed?Math.round(Math.min(1,Math.max(0,(federalAGI-phaseoutStart)/policy.phaseoutWidth[filingStatus]))*10000)/10000:null;
+        const owner=(income,nonMilitary,military,benefits,railroad,id)=>{
+            const valid=[nonMilitary,military].every(v=>Number.isFinite(v)&&v>=0)&&nonMilitary+military<=n(income)+1e-6;
+            if(!valid)review.push('Maine person '+id+': retirement classifications exceed taxable1099-R income or are invalid; classified deductions withheld.');
+            const offset=n(benefits)+n(railroad),allowance=Math.max(0,policy.cap-offset);
+            const beforePhaseout=valid?Math.min(nonMilitary,allowance):0;
+            if(beforePhaseout>0&&!reviewed)review.push('Maine person '+id+': nonmilitary pension deduction withheld until a reviewed2026 phaseout start is entered. No official2026 indexed start has been established in this build.');
+            const nonMilitaryDeduction=reviewed?beforePhaseout*(1-phaseoutFraction):0;
+            const militaryDeduction=valid?military:0;
+            return {offset,allowance,beforePhaseout,nonMilitaryDeduction,militaryDeduction,total:nonMilitaryDeduction+militaryDeduction};
+        };
+        const owners=[owner(pensionIncome1,nonMilitary1,military1,benefits1,railroad1,1)];
+        if(filingStatus==='mfj')owners.push(owner(pensionIncome2,nonMilitary2,military2,benefits2,railroad2,2));
+        return {owners,phaseoutStart:reviewed?phaseoutStart:null,phaseoutFraction,
+            nonMilitaryDeduction:owners.reduce((s,o)=>s+o.nonMilitaryDeduction,0),
+            militaryDeduction:owners.reduce((s,o)=>s+o.militaryDeduction,0),
+            total:owners.reduce((s,o)=>s+o.total,0),review};
+    },
+    // Maine 2026 estimated-tax worksheet and separate deduction/exemption phaseout worksheets.
+    // Full-year resident standard-deduction scope; Maine AGI must already include state modifications.
+    calculateMaineStandard: function ({agi,policy,filingStatus='single',ageConditions=0,blindConditions=0,exemptionCount=null}) {
+        const status=policy.standard[filingStatus]===undefined?'single':filingStatus;
+        const n=v=>Number.isFinite(v)?Math.max(0,v):0;
+        const household=status==='mfj'?2:1;
+        const additional=policy.additional[(status==='single'||status==='hoh')?'unmarried':'married'];
+        const baseStandard=policy.standard[status]+additional*(Math.min(household,n(ageConditions))+Math.min(household,n(blindConditions)));
+        // Worksheet line 5 provides four decimal places. Round the phaseout fraction there.
+        const fraction=(start,width)=>Math.round(Math.min(1,Math.max(0,(agi-start)/width))*10000)/10000;
+        const standard=baseStandard*(1-fraction(policy.deductionStart[status],policy.deductionWidth[status]));
+        const exemptions=policy.exemptionAmount*(exemptionCount===null?household:Math.min(2,n(exemptionCount)));
+        const exemption=exemptions*(1-fraction(policy.exemptionStart[status],policy.exemptionWidth[status]));
+        const taxableIncome=Math.max(0,agi-standard-exemption);
+        const schedule=policy.schedules[(status==='mfj'||status==='widow')?'mfj':status==='hoh'?'hoh':'single'];
+        let band=schedule[0];for(const candidate of schedule)if(taxableIncome>=candidate.over)band=candidate;
+        const regularTax=band.base+(taxableIncome-band.over)*band.rate;
+        const surcharge=Math.max(0,taxableIncome-policy.surchargeStart[status])*policy.surchargeRate;
+        return {agi,baseStandard,standard,exemption,taxableIncome,regularTax,surcharge,tax:regularTax+surcharge};
+    },
+    // Arkansas Act 2 (2026 First Extraordinary Session), section 1.
+    // Planning formula on unrounded net income; final annual tax-table bins remain a release hold.
+    calculateArkansasSchedule: function (netIncome, policy) {
+        const income = Math.max(0, Number.isFinite(netIncome) ? netIncome : 0);
+        const high = income > policy.switchAt;
+        const brackets = high ? policy.high : policy.regular;
+        let tax = 0, previous = 0;
+        for (const bracket of brackets) {
+            tax += Math.max(0, Math.min(income, bracket.max) - previous) * bracket.rate;
+            previous = bracket.max;
+        }
+        const adjustment = high ? Math.max(0, policy.adjustmentFirst -
+            (Math.ceil((income - policy.switchAt) / policy.adjustmentWidth) - 1) * policy.adjustmentStep) : 0;
+        return {netIncome: income, schedule: high ? 'high' : 'regular', taxBeforeAdjustment: tax,
+            bracketAdjustment: adjustment, tax: Math.max(0, tax - adjustment)};
+    },
+    // SC Information Letter26-20: AGI basis, SCIAD reduction rounded DOWN to$10; 2026 brackets.
+    // SCDOR RR22-11: own military deduction reduces own general retirement and age deduction room.
+    calculateSouthCarolina: function ({policy,agi,filingStatus='single',taxableSS=0,netLongTermGain=0,
+        age1=0,age2=0,pensionIncome1=0,pensionIncome2=0,retirement1=0,retirement2=0,military1=0,military2=0}) {
+        const review=[],joint=filingStatus==='mfj',n=v=>Number.isFinite(v)?Math.max(0,v):0;
+        const rule=policy.sciad[filingStatus],step=policy.sciad.reductionIncrement;
+        const reduction=agi>=rule.end?rule.max:Math.floor(Math.max(0,agi-rule.start)*rule.max/((rule.end-rule.start)*step)+1e-10)*step;
+        const sciad=Math.max(0,rule.max-reduction);
+        const owner=(age,income,retirement,military,id)=>{
+            const valid=[retirement,military].every(v=>Number.isFinite(v)&&v>=0)&&retirement+military<=n(income)+1e-6;
+            if(!valid)review.push('Person '+id+': retirement classifications exceed taxable1099-R income or are invalid; classified retirement deductions withheld.');
+            const militaryDeduction=valid?military:0;
+            const cap=age>=policy.retirement.partial.age?policy.retirement.partial.amount:policy.retirement.under65;
+            const retirementDeduction=valid?Math.min(retirement,Math.max(0,cap-militaryDeduction)):0;
+            const ageDeduction=age>=policy.retirement.partial.age?Math.max(0,policy.retirement.ageDeduction-militaryDeduction-retirementDeduction):0;
+            return {militaryDeduction,retirementDeduction,ageDeduction,total:militaryDeduction+retirementDeduction+ageDeduction};
+        };
+        const owners=[owner(age1,pensionIncome1,retirement1,military1,1)];if(joint)owners.push(owner(age2,pensionIncome2,retirement2,military2,2));
+        const retirementDeduction=owners.reduce((sum,p)=>sum+p.total,0),gainDeduction=n(netLongTermGain)*policy.capitalGains.deductionRate;
+        const taxableIncome=Math.max(0,agi-n(taxableSS)-gainDeduction-retirementDeduction-sciad);
+        const [lower,upper]=policy.brackets.all;
+        const tax=Math.min(taxableIncome,lower.max)*lower.rate+Math.max(0,taxableIncome-lower.max)*upper.rate;
+        return {sciad,reduction,owners,retirementDeduction,gainDeduction,taxableIncome,tax,review};
+    },
+
+    // P2-098/099: full-year resident, pre-credit estimated-tax schedule. Inputs classify existing federal income.
+    calculateKansas: function ({agi,filingStatus='single',taxableSS=0,dependents=0,newborns=0,stillbirths=0,veterans=0,
+        claimedDependent=false,ageBlindConditions=0,standardOverride=null,itemized=0,deductionMode='auto',spouseItemizes=false,
+        contributions1=0,contributions2=0,pensionIncome1=0,pensionIncome2=0,pension1=0,pension2=0,rollover1=0,rollover2=0}) {
+        const c=FinancialConstants.kansas,status=filingStatus==='widow'?'hoh':filingStatus,joint=status==='mfj';
+        const n=v=>Number.isFinite(v)?Math.max(0,v):0,count=v=>Math.floor(n(v));
+        const review=[];
+        const classify=(income,pension,rollover,owner)=>{
+            if (![pension,rollover].every(v=>Number.isFinite(v)&&v>=0) || pension+rollover>n(income)+1e-6) {
+                review.push('Person '+owner+': pension classifications exceed taxable 1099-R income or are invalid; subtraction withheld.');return 0;
+            }return pension+rollover;
+        };
+        const retirementSubtraction=classify(pensionIncome1,pension1,rollover1,1)+(joint?classify(pensionIncome2,pension2,rollover2,2):0);
+        const contributionAddback=n(contributions1)+(joint?n(contributions2):0);
+        const stateAGI=agi+contributionAddback-n(taxableSS)-retirementSubtraction;
+        const deps=claimedDependent?0:count(dependents),births=Math.min(deps,count(newborns));
+        if(count(newborns)>deps)review.push('Qualifying newborn count exceeds dependent count; excess birth exemptions withheld.');
+        const exemptions=c.personal[status]+c.exemption*((status==='hoh'?1:0)+deps+births+count(stillbirths)+Math.min(joint?2:1,count(veterans)));
+        const married=status==='mfj'||status==='mfs';
+        const standard=c.standard[status]+Math.min(married?4:2,count(ageBlindConditions))*(married?c.ageBlindMarried:c.ageBlindSingle);
+        const reviewedStandard=standardOverride!==null&&standardOverride!==''&&Number.isFinite(standardOverride)&&standardOverride>=0;
+        if(claimedDependent&&!reviewedStandard)review.push('Dependent taxpayer: enter reviewed Kansas standard deduction before relying on this estimate.');
+        const effectiveStandard=reviewedStandard?standardOverride:standard;
+        const mode=status==='mfs'&&spouseItemizes?'itemized':deductionMode;
+        const deduction=mode==='itemized'?n(itemized):mode==='standard'?effectiveStandard:Math.max(effectiveStandard,n(itemized));
+        const taxableIncome=Math.max(0,stateAGI-deduction-exemptions),threshold=joint?c.jointBreak:c.singleBreak;
+        const tax=Math.min(taxableIncome,threshold)*c.lowerRate+Math.max(0,taxableIncome-threshold)*c.upperRate;
+        return {status,stateAGI,contributionAddback,retirementSubtraction,ssSubtraction:n(taxableSS),standard:effectiveStandard,deduction,exemptions,taxableIncome,tax,review};
+    },
+
+    // MO1040 lines7/26/27/29/30: allocate combined subtotal, then tax each spouse.
+    // https://dor.mo.gov/forms/MO-1040%20Instructions_2025.pdf (2026 final-form check remains open).
+    // MO-1040 (2025 instructions) line 7: each spouse's Missouri AGI (line 5Y/5S) divided by line 6,
+    // rounded to a whole percent; jointly held property is split by ownership (equal by default here).
+    // If one spouse's income is negative and the other's positive, the negative column is 0%.
+    // Opus 2026-10-18 (P2-006): planning ESTIMATE used only when no reviewed percentage is entered.
+    calculateMissouriIncomePercent: function ({moAGI, own1 = 0, own2 = 0}) {
+        const jointIncome = moAGI - own1 - own2;
+        const a1 = own1 + jointIncome / 2, a2 = own2 + jointIncome / 2;
+        if (a1 <= 0 && a2 <= 0) return {percent: 100, a1, a2, jointIncome};
+        if (a1 <= 0) return {percent: 0, a1, a2, jointIncome};
+        if (a2 <= 0) return {percent: 100, a1, a2, jointIncome};
+        return {percent: Math.min(100, Math.max(0, Math.round(100 * a1 / (a1 + a2)))), a1, a2, jointIncome};
+    },
+    calculateMissouriTax: function ({details,filingStatus,standard,itemized,reviewedDeduction=null,primaryPercent=null,estimatedPercent=null,brackets}) {
+        const review=[],joint=filingStatus==='mfj';
+        const validDeduction=Number.isFinite(reviewedDeduction)&&reviewedDeduction>=0;
+        const deduction=validDeduction?reviewedDeduction:Math.max(standard,itemized);
+        if(!validDeduction&&itemized>standard)review.push('Missouri itemized deduction is provisional: enter reviewed MO-1040 line14 amount; federal itemization is not the Missouri worksheet.');
+        const validPercent=Number.isFinite(primaryPercent)&&primaryPercent>=0&&primaryPercent<=100&&Number.isInteger(primaryPercent);
+        const validEstimate=Number.isFinite(estimatedPercent)&&estimatedPercent>=0&&estimatedPercent<=100&&Number.isInteger(estimatedPercent);
+        if(joint&&!validPercent)review.push(validEstimate
+            ?`Missouri spouse split estimated at ${estimatedPercent}% / ${100-estimatedPercent}% from each person's entered income and owner-specific adjustments; remaining income and adjustments not tied to one person (joint investment income, HSA, student-loan interest and similar) are split equally. This is an estimate, not a completed MO-1040 allocation; enter the line 7 percentage to override.`
+            :'Missouri spouse allocation needs review: enter person1 income percentage from MO-1040 line7. Until entered, estimate uses one tax schedule.');
+        if(details.pensionReview1||details.pensionReview2)review.push('Missouri pension classification invalid; affected owner subtraction withheld.');
+        const percent=joint&&validPercent?primaryPercent:(joint&&validEstimate?estimatedPercent:100);
+        const taxableIncome=Math.max(0,details.moAGI-details.ssDeduction-details.pensionDeduction-details.federalDeduction-deduction);
+        const taxable1=taxableIncome*percent/100,taxable2=taxableIncome-taxable1;
+        const compute=income=>{let tax=0,prior=0;for(const b of brackets){tax+=Math.max(0,Math.min(income,b.max)-prior)*b.rate;prior=b.max;if(income<=b.max)break;}return tax;};
+        const tax1=compute(taxable1),tax2=joint?compute(taxable2):0;
+        return {deduction,primaryPercent:percent,allocationReviewed:!joint||validPercent,allocationEstimated:joint&&!validPercent&&validEstimate,taxableIncome,taxable1,taxable2,tax1,tax2,tax:tax1+tax2,review};
+    },
+
+    calculateMissouriAdjustments: function ({agi, filingStatus, eligibleFederalTax, capitalGains = 0, otherAGIAdjustment = 0,
+        taxableSS = 0, benefit1 = 0, benefit2 = 0, age1 = 0, age2 = 0, disability1 = false, disability2 = false,
+        pensionIncome1 = 0, pensionIncome2 = 0, private1 = 0, private2 = 0, public1 = 0, public2 = 0, military1 = 0, military2 = 0,
+        railroad1 = 0, railroad2 = 0, tier1Benefit1 = 0, tier1Benefit2 = 0}) {
+        const policy = FinancialConstants.missouriFederalDeduction;
+        const capitalGainsDeduction = Math.max(0, capitalGains);
+        // MO1040 line6 precedes the MO-A Part3 pension/SS deduction.
+        // Opus 2026-10-18 (P2-139): MO-A (2025) Part 1 Section B lists "Railroad Retirement Benefits" as a
+        // subtraction from federal AGI (45 USC 231m); classified Tier II/supplemental annuity amounts subtract
+        // like military retirement, before MOAGI and both phaseouts. Tier I is entered as Social Security.
+        // https://dor.mo.gov/forms/MO-A_2025.pdf
+        const classify = (income, privateAmount, publicAmount, militaryAmount, railroadAmount = 0) => {
+            const amounts = [privateAmount,publicAmount,militaryAmount,railroadAmount];
+            const valid = amounts.every(v => Number.isFinite(v) && v >= 0) && amounts.reduce((a,b)=>a+b,0) <= Math.max(0,income) + 0.000001;
+            return {private:valid?privateAmount:0,public:valid?publicAmount:0,military:valid?militaryAmount:0,railroad:valid?railroadAmount:0,review:!valid};
+        };
+        const p1=classify(pensionIncome1,private1,public1,military1,railroad1);
+        const p2=filingStatus==='mfj'?classify(pensionIncome2,private2,public2,military2,railroad2):classify(0,0,0,0,0);
+        const militaryDeduction=p1.military+p2.military;
+        const railroadDeduction=p1.railroad+p2.railroad;
+        // Railroad Tier I is reported with Social Security federally but is a Part 1 railroad subtraction at ANY age
+        // (45 USC 231m). Its taxable share = owner's taxable benefits x Tier I / owner's benefits. Opus 2026-10-18.
+        const b1 = Math.max(0, benefit1), b2 = filingStatus === 'mfj' ? Math.max(0, benefit2) : 0;
+        const total = b1 + b2;
+        // MO-A Part3 allocates federal taxable benefits by each recipient's benefit share.
+        const ss1 = total > 0 ? Math.max(0,taxableSS) * b1 / total : 0;
+        const ss2 = total > 0 ? Math.max(0,taxableSS) * b2 / total : 0;
+        const t1in1 = Math.max(0, Number(tier1Benefit1) || 0), t1in2 = filingStatus === 'mfj' ? Math.max(0, Number(tier1Benefit2) || 0) : 0;
+        const tier1Review1 = t1in1 > b1 + 0.000001, tier1Review2 = t1in2 > b2 + 0.000001;
+        const tier1Taxable1 = b1 > 0 ? ss1 * Math.min(1, t1in1 / b1) : 0, tier1Taxable2 = b2 > 0 ? ss2 * Math.min(1, t1in2 / b2) : 0;
+        const railroadTier1Deduction = tier1Taxable1 + tier1Taxable2;
+        // Military subtraction is MO-A Part1, before MO1040 line6 and both phaseouts.
+        const moAGI = agi - capitalGainsDeduction + otherAGIAdjustment - militaryDeduction - railroadDeduction - railroadTier1Deduction;
+        const rate = policy.tiers.find(t => moAGI <= t.max).rate;
+        const cap = filingStatus === 'mfj' ? policy.jointCap : policy.singleCap;
+        const federalDeduction = Math.min(cap, Math.max(0, eligibleFederalTax) * rate);
+        const allowedSS1 = age1 >= FinancialConstants.missouriSocialSecurityAge || disability1 ? ss1 - tier1Taxable1 : 0;
+        const allowedSS2 = age2 >= FinancialConstants.missouriSocialSecurityAge || disability2 ? ss2 - tier1Taxable2 : 0;
+        const pensionPolicy=FinancialConstants.missouriPension;
+        // MO-A Part3 A2 then A4: cap the pension first, THEN subtract own allowedSS.
+        const publicDeduction1=Math.max(0,Math.min(p1.public,pensionPolicy.publicCap)-allowedSS1);
+        const publicDeduction2=Math.max(0,Math.min(p2.public,pensionPolicy.publicCap)-allowedSS2);
+        const privateIncome=moAGI-(Math.max(0,taxableSS)-railroadTier1Deduction);
+        const privatePhaseout=Math.max(0,privateIncome-(pensionPolicy.privateIncomeLimit[filingStatus] || pensionPolicy.privateIncomeLimit.single));
+        const privateBeforePhaseout=Math.min(p1.private,pensionPolicy.privateCap)+Math.min(p2.private,pensionPolicy.privateCap);
+        const privateDeduction=Math.max(0,privateBeforePhaseout-privatePhaseout);
+        const publicDeduction=publicDeduction1+publicDeduction2;
+        const pensionDeduction=publicDeduction+privateDeduction;
+        return {moAGI,rate,cap,eligibleFederalTax:Math.max(0,eligibleFederalTax),federalDeduction,capitalGainsDeduction,
+            allowedSS1,allowedSS2,ssDeduction:allowedSS1+allowedSS2,
+            militaryDeduction,railroadDeduction,railroad1:p1.railroad,railroad2:p2.railroad,railroadTier1Deduction,tier1Taxable1,tier1Taxable2,tier1Review1,tier1Review2,publicDeduction1,publicDeduction2,publicDeduction,privateIncome,privatePhaseout,privateBeforePhaseout,privateDeduction,pensionDeduction,
+            pensionReview1:p1.review,pensionReview2:p2.review};
+    },
+    // IRA active-participant coverage: current-tax-year allocations, not eligibility alone.
+    // https://www.irs.gov/retirement-plans/are-you-covered-by-an-employers-retirement-plan
+    // Manual evidence includes pension participation and allocations absent from this model.
+    calculateIRACoverage: function ({manual = false, workplace = 0, sep = 0, simple = 0, solo = 0}) {
+        const sources = [];
+        if (manual) sources.push('Advisor-confirmed coverage');
+        if (workplace > 0) sources.push('401(k) employee/employer allocation');
+        if (sep > 0) sources.push('SEP / Solo employer allocation');
+        if (simple > 0) sources.push('SIMPLE employee allocation');
+        if (solo > 0) sources.push('Solo employee allocation');
+        return {covered:sources.length > 0, sources};
+    },
+    // Per participant, one modeled401(k) employer group plus a separate SIMPLE employer.
+    // IRS multi-plan guidance: https://www.irs.gov/retirement-plans/how-much-salary-can-you-defer-if-youre-eligible-for-more-than-one-retirement-plan
+    // Annual limits: https://www.irs.gov/pub/irs-drop/n-25-67.pdf
+    // Planning allocation:401(k) elective first, then employer, then after-tax; SIMPLE last.
+    // This is not a plan-administrator correction or optimization of415(c)-triggered catch-ups.
+    calculatePlanContributions: function ({age, compensation, traditional = 0, roth = 0,
+        employer = 0, afterTax = 0, simple = 0, simpleCompensation = 0, simpleEnhanced = false, forceRothCatchup = false}) {
+        const c = FinancialConstants.retirementLimits, positive = x => Math.max(0, x || 0);
+        compensation = positive(compensation);
+        const catchup = age >= 60 && age <= 63 ? c.catchUp401kSuper : age >= 50 ? c.catchUp401k : 0;
+        const simpleBase = simpleEnhanced ? c.simpleEnhanced : c.simple;
+        const simpleCatchup = age >= 60 && age <= 63 ? c.simpleCatchUpSuper : age >= 50 ? (simpleEnhanced ? c.simpleEnhancedCatchUp : c.simpleCatchUp) : 0;
+        const cappedTrad = Math.min(positive(traditional), compensation);
+        const cappedRoth = Math.min(positive(roth), compensation - cappedTrad);
+        const requestedElective = cappedTrad + cappedRoth;
+        const elective = Math.min(requestedElective, c.elective401k + catchup);
+        const regular = Math.min(elective, c.elective401k), catchupUsed = elective - regular;
+        let actualTrad = requestedElective ? elective * cappedTrad / requestedElective : 0;
+        let actualRoth = elective - actualTrad;
+        if (forceRothCatchup) {
+            const shift = Math.max(0, actualTrad - regular);
+            actualTrad -= shift; actualRoth += shift;
+        }
+        const limit415c = Math.min(FinancialConstants.section415.totalDCLimit, compensation);
+        const actualEmployer = Math.min(positive(employer), Math.max(0, limit415c - regular));
+        const actualAfterTax = Math.min(positive(afterTax), Math.max(0, limit415c - regular - actualEmployer),
+            Math.max(0, compensation - elective));
+        const simpleLimit = Math.min(simpleBase + simpleCatchup, positive(simpleCompensation),
+            Math.max(0, c.elective401k + catchup - elective));
+        const actualSimple = Math.min(positive(simple), simpleLimit);
+        const excessElective = positive(traditional) + positive(roth) - elective;
+        const excessEmployer = positive(employer) - actualEmployer;
+        const excessAfterTax = positive(afterTax) - actualAfterTax;
+        const excessSimple = positive(simple) - actualSimple;
+        return {actualTrad, actualRoth, actualEmployer, actualAfterTax, actualSimple, regular, catchupUsed,
+            limit415c, annualAdditions: regular + actualEmployer + actualAfterTax, simpleLimit, simpleBase, simpleCatchup,
+            excessElective, excessEmployer, excessAfterTax, excessSimple,
+            totalExcess: excessElective + excessEmployer + excessAfterTax + excessSimple,
+            reducedBy415c: excessEmployer > 0 || excessAfterTax > 0};
+    },
+    // Pub560 self-employed deduction worksheet, 25% plan rate -> reduced20% rate.
+    // https://www.irs.gov/retirement-plans/self-employed-individuals-calculating-your-own-retirement-plan-contribution-and-deduction
+    // Other additions are already allocated to this owner's relevant employer group.
+    calculateSEPEmployer: function (profit, deductibleSETax, requested, otherAnnualAdditions = 0, planRatePercent = 25) {
+        // Pub560 ch5 steps3–8 (employer-only); 2026 compensation/DC caps in section415.
+        // https://www.irs.gov/publications/p560 — does not implement elective-deferral steps9–21.
+        const maxRate = FinancialConstants.taxCalculationRates.sepPlanContributionRateMax;
+        const rate = Math.max(0, Math.min(maxRate, planRatePercent / 100));
+        const compensation = Math.max(0, profit - Math.max(0, deductibleSETax));
+        const annualRoom = Math.max(0, FinancialConstants.section415.totalDCLimit - Math.max(0, otherAnnualAdditions));
+        const reducedRate = rate / (1 + rate);
+        const compensationCap = FinancialConstants.section415.compensationLimit * rate;
+        const maximum = Math.min(compensation * reducedRate, compensationCap, annualRoom);
+        const allowed = Math.min(Math.max(0, requested), maximum);
+        return {compensation, planRate: rate, reducedRate, compensationCap, maximum, allowed,
+            excess: Math.max(0, requested - allowed), coordinationReview: otherAnnualAdditions > 0};
+    },
+    // Pub560 ch5 steps3–21; Notice2025-67 supplies 2026 limits.
+    // https://www.irs.gov/publications/p560 ; https://www.irs.gov/pub/irs-drop/n-25-67.pdf
+    // One sole-proprietor401(k), no voluntary after-tax funding or same-group second plan.
+    // W2 plan is allocated first; its deferrals consume the same individual's402(g)/414(v) room.
+    calculateSolo401k: function ({profit, deductibleSETax, age, employer = 0, planRatePercent = 25,
+        traditional = 0, roth = 0, otherRegular = 0, otherCatchup = 0, forceRothCatchup = false}) {
+        const positive = x => Math.max(0, Number(x) || 0), c = FinancialConstants.retirementLimits;
+        const base = this.calculateSEPEmployer(profit, deductibleSETax, employer, 0, planRatePercent);
+        const requested = positive(traditional) + positive(roth);
+        const catchupLimit = age >= 60 && age <= 63 ? c.catchUp401kSuper : age >= 50 ? c.catchUp401k : 0;
+        const regularRoom = Math.max(0, c.elective401k - positive(otherRegular));
+        const catchupRoom = Math.max(0, catchupLimit - positive(otherCatchup));
+        const step9 = Math.min(requested, regularRoom);
+        const step10 = Math.max(0, FinancialConstants.section415.totalDCLimit - step9);
+        const step12 = Math.max(0, (base.compensation - step9) / 2);
+        const employerMaximum = step9 > 0 ? Math.min(base.maximum, step10, step12) : base.maximum;
+        const allowedEmployer = Math.min(positive(employer), employerMaximum);
+        // Apply earned-compensation limits using actual employer funding, not unmade maximum funding.
+        const regular = Math.min(step9, Math.max(0, base.compensation - allowedEmployer));
+        const catchupUsed = Math.min(Math.max(0, requested - step9), catchupRoom,
+            Math.max(0, base.compensation - allowedEmployer - regular));
+        const elective = regular + catchupUsed;
+        let actualTraditional = requested ? elective * positive(traditional) / requested : 0;
+        let actualRoth = elective - actualTraditional;
+        if (forceRothCatchup) {
+            const shift = Math.max(0, catchupUsed - actualRoth);
+            actualTraditional -= shift; actualRoth += shift;
+        }
+        return {compensation:base.compensation, employerMaximum, allowedEmployer, regularRoom, catchupRoom,
+            regular, catchupUsed, actualTraditional, actualRoth, employeeDeduction:actualTraditional,
+            totalDeduction:allowedEmployer + actualTraditional, annualAdditions:allowedEmployer + regular,
+            employerExcess:positive(employer) - allowedEmployer, employeeExcess:requested - elective,
+            requestedEmployee:requested, step9, step10, step12};
+    },
+    // Pub969 / Form8889 monthly method; 2026 limits Rev.Proc.2025-19.
+    // https://www.irs.gov/publications/p969 ; https://www.irs.gov/pub/irs-drop/rp-25-19.pdf
+    // Coverage entries certify eligibility on the FIRST day, including Medicare retroactivity.
+    // Form8889 lines4-13: MSA reduction before shared allocation/catch-up; employer excess separate.
+    // Automatic married annual allocation requires matching coverage and both elections.
+    // Mixed MSA coverage requires reconciled limits. Correction/5329 excise engine remains separate.
+    calculateScenarioHSA: function (data) {
+        const c = FinancialConstants.healthcare, joint = data.filingStatus === 'mfj', married = joint || data.filingStatus === 'mfs';
+        const valid = a => Array.isArray(a) && a.length === 12 && a.every(x => ['none','self','family'].includes(x));
+        const p1 = valid(data.hsaMonthsP1) ? data.hsaMonthsP1 : Array(12).fill('none');
+        const p2 = married && valid(data.hsaMonthsP2) ? data.hsaMonthsP2 : Array(12).fill('none');
+        const age1 = FinancialConstants.currentYear - data.birthYearOfOldestFiler;
+        const age2 = FinancialConstants.currentYear - data.spouseBirthYear;
+        const share = Math.max(0, Math.min(100, data.hsaFamilyShareP1 ?? 50)) / 100;
+        let limit1 = 0, limit2 = 0;
+        for (let m = 0; m < 12; m++) {
+            const a = p1[m] !== 'none', b = p2[m] !== 'none';
+            if (a && b && (p1[m] === 'family' || p2[m] === 'family')) {
+                limit1 += c.hsaFamily * share / 12;
+                limit2 += c.hsaFamily * (1 - share) / 12;
+            } else {
+                if (a) limit1 += (p1[m] === 'family' ? c.hsaFamily : c.hsaIndividual) / 12;
+                if (b) limit2 += (p2[m] === 'family' ? c.hsaFamily : c.hsaIndividual) / 12;
+            }
+            if (a && age1 >= 55) limit1 += c.hsaCatchUp / 12;
+            if (b && age2 >= 55) limit2 += c.hsaCatchUp / 12;
+        }
+        const positive = x => Math.max(0,Number(x)||0);
+        const msa1 = positive(data.hsaMsaP1), msa2 = married ? positive(data.hsaMsaP2) : 0;
+        const matchingCoverage = married && valid(data.hsaMonthsP1) && valid(data.hsaMonthsP2) && p1.every((v,i)=>v === p2[i]);
+        const hasFamily = p1.includes('family') || (married && p2.includes('family'));
+        const singleKind = months => new Set(months.filter(v=>v !== 'none')).size <= 1;
+        const msaSimple = !married || !hasFamily || (matchingCoverage && singleKind(p1));
+        const msaReview = msa1+msa2 > 0 && !msaSimple;
+        const catchup1 = age1 >=55 ? p1.filter(v=>v !== 'none').length*c.hsaCatchUp/12 : 0;
+        const catchup2 = age2 >=55 ? p2.filter(v=>v !== 'none').length*c.hsaCatchUp/12 : 0;
+        // Family spouses put combined MSA funding on line4 before splitting line5.
+        if (msa1+msa2 > 0 && msaSimple) {
+            if (married && hasFamily) {
+                const shared = Math.max(0,limit1+limit2-catchup1-catchup2-msa1-msa2);
+                limit1=shared*share+catchup1; limit2=shared*(1-share)+catchup2;
+            } else {limit1=Math.max(0,limit1-msa1);limit2=Math.max(0,limit2-msa2);}
+        }
+        const automaticAnnual = matchingCoverage && singleKind(p1) && !!data.hsaLastMonthP1 && !!data.hsaLastMonthP2
+            && p1[11] !== 'none' && !msaReview && data.hsaLastMonthLimitP1 == null && data.hsaLastMonthLimitP2 == null;
+        const annualFor = (personIndex,months,age) => {
+            const catchup = age>=55 ? c.hsaCatchUp : 0;
+            if (married && months[11] === 'family') return Math.max(0,c.hsaFamily-msa1-msa2)*(personIndex===1?share:1-share)+catchup;
+            return Math.max(0,(months[11] === 'family' ? c.hsaFamily : c.hsaIndividual)+catchup-(personIndex===1?msa1:msa2));
+        };
+        const person = (monthlyLimit, personal, employer, funding, personIndex, months, age) => {
+            personal = Math.max(0,personal || 0); employer = Math.max(0,employer || 0); funding = Math.max(0,funding || 0);
+            const elected = !!data['hsaLastMonthP'+personIndex], decemberEligible = months[11] !== 'none';
+            const reconciled = data['hsaLastMonthLimitP'+personIndex];
+            const hasReconciled = reconciled != null && Number.isFinite(Number(reconciled)) && Number(reconciled)>=0;
+            const needsAllocation = elected && decemberEligible && married && !hasReconciled && !automaticAnnual;
+            const annual = married && hasReconciled ? positive(reconciled) : annualFor(personIndex,months,age);
+            const msaUnresolved = msaReview && !hasReconciled;
+            const limit = msaReview ? (hasReconciled ? positive(reconciled) : 0)
+                : elected && decemberEligible && !needsAllocation ? Math.max(monthlyLimit,annual) : monthlyLimit;
+            const room = Math.max(0,limit-employer-funding), deduction = Math.min(personal,room);
+            // Exposure is funded amount using last-month room, not all unused additional room.
+            const testingExposureReview = msaReview && elected;
+            const testingExposure = testingExposureReview ? 0 : Math.max(0,Math.min(personal+employer+funding,limit)-monthlyLimit);
+            const employerExcess = Math.max(0,employer-Math.max(0,limit-funding));
+            const employerExcessInWages = Math.min(employerExcess,positive(data['hsaEmployerExcessInWagesP'+personIndex]));
+            const employerExcessIncome = msaUnresolved ? 0 : employerExcess-employerExcessInWages;
+            return {limit,monthlyLimit,personal,employer,funding,room,deduction,testingExposure,
+                msaUnresolved, testingExposureReview, employerExcess, employerExcessInWages, employerExcessIncome, personalExcess:Math.max(0,personal-deduction),
+                lastMonthApplied:limit>monthlyLimit, lastMonthReview:elected && (!decemberEligible || needsAllocation),
+                excess:Math.max(0,personal+employer+funding-limit)};
+        };
+        const primary = person(limit1,data.hsaContributions,data.hsaEmployerP1,data.hsaFundingDistributionP1,1,p1,age1);
+        const spouse = person(limit2,married ? data.hsaContributionsP2 : 0,married ? data.hsaEmployerP2 : 0,
+            married ? data.hsaFundingDistributionP2 : 0,2,p2,age2);
+        const testingIncome = Math.max(0,data.hsaTestingFailureIncome || 0);
+        return {primary,spouse,automaticAnnual,msaReview,msaUnresolved:primary.msaUnresolved || (joint && spouse.msaUnresolved),
+            testingExposureReview:primary.testingExposureReview || (joint && spouse.testingExposureReview),
+            employerExcessIncome:primary.employerExcessIncome+(joint ? spouse.employerExcessIncome : 0),
+            employerExcess:primary.employerExcess+(joint ? spouse.employerExcess : 0),
+            personalExcess:primary.personalExcess+(joint ? spouse.personalExcess : 0),
+            deduction:primary.deduction+(joint ? spouse.deduction : 0),
+            personalContributions:primary.personal+(joint ? spouse.personal : 0), excess:primary.excess+(joint ? spouse.excess : 0),
+            testingExposure:primary.testingExposure+(joint ? spouse.testingExposure : 0),
+            testingIncome, testingTax:testingIncome*c.hsaTestingFailureRate,
+            lastMonthReview:primary.lastMonthReview || (joint && spouse.lastMonthReview),
+            coverageMissing:!valid(data.hsaMonthsP1) || (married && !valid(data.hsaMonthsP2)),
+            separateFamilyReview:data.filingStatus === 'mfs' && !valid(data.hsaMonthsP2)};
+    },
+
+    // https://www.irs.gov/instructions/i1040sse ; annual, per person, ordinary method.
+    calculateAnnualSelfEmployment: function (profit, socialSecurityWages = 0) {
+        const c = FinancialConstants.selfEmployment, f = FinancialConstants.fica;
+        const adjustedEarnings = Math.max(0, profit) * c.netEarningsFactor;
+        const taxableEarnings = adjustedEarnings >= FinancialConstants.ordinarySEMinimumEarnings ? adjustedEarnings : 0;
+        const socialSecurityTax = Math.min(taxableEarnings, Math.max(0, f.socialSecurityWageBase - Math.max(0, socialSecurityWages))) * c.ssTaxRate;
+        const medicareTax = taxableEarnings * c.medicareTaxRate;
+        return {adjustedEarnings, taxableEarnings, socialSecurityTax, medicareTax,
+            tax: socialSecurityTax + medicareTax, deduction: (socialSecurityTax + medicareTax) * c.deductionFactor};
+    },
+    calculateWageringDeduction: function (lossesAndExpenses, winnings) {
+        return Math.min(Math.max(0, lossesAndExpenses) * FinancialConstants.wageringLossDeductionRate, Math.max(0, winnings));
+    },
+    // Form4952 lines1-8, ordinary investment income supplied after qualification.
+    // Form8960 line13 MAGI worksheet (2025 edition; rule under IRC1411(d)).
+    // https://www.irs.gov/instructions/i8960
+    // These are NIIT-only modifications, not a Form2555 or CFC/PFIC tax engine.
+    calculateNIITMAGI: function ({agi, foreignEarnedExclusion = 0, allocableDeductions = 0, entityAdjustment = 0}) {
+        const excluded = Math.max(0, foreignEarnedExclusion), deductions = Math.max(0, allocableDeductions);
+        const section911Addback = Math.max(0, excluded - deductions);
+        return {magi: agi + section911Addback + entityAdjustment, section911Addback,
+            review: deductions > excluded};
+    },
+
+    // https://www.irs.gov/pub/irs-pdf/f4952.pdf ; no passive income automatically included.
+    calculateInvestmentInterest: function ({expense, carryIn = 0, ordinaryIncome = 0,
+        shortGain = 0, longGain = 0, qualifiedDividends = 0, election = 0}) {
+        const netGain = Math.max(0, shortGain + longGain);
+        const eligibleLongGain = Math.max(0, Math.min(longGain, shortGain + longGain));
+        const eligiblePreferential = eligibleLongGain + Math.max(0, qualifiedDividends);
+        const elected = Math.min(Math.max(0, election), eligiblePreferential);
+        const investmentIncome = Math.max(0, ordinaryIncome + netGain - eligibleLongGain + elected);
+        const totalExpense = Math.max(0, expense) + Math.max(0, carryIn);
+        const deduction = Math.min(totalExpense, investmentIncome);
+        return {investmentIncome, eligiblePreferential, elected, electionExcess: Math.max(0, election - elected),
+            deduction, carryforward: totalExpense - deduction};
+    },
+    // One passive rental activity after basis/at-risk limits; not a full Form8582 allocator.
+    // https://www.irs.gov/instructions/i8582 , PartII and line6 MAGI exceptions.
+    // Pub590-A Worksheet2-1 note and AppendixB Worksheet1; domestic single-rental scope.
+    // https://www.irs.gov/publications/p590a
+    // Refigures a separate contribution-MAGI ledger; never overwrites actual AGI or losses.
+    calculateRothMAGIRefigure: function ({originalMAGI, conversion = 0, incomeBeforeIRA,
+        benefits = 0, taxExemptInterest = 0, filingStatus, livedApartAllYear = false,
+        rentalIncome = 0, rentalCarry = 0, rentalMAGI = 0, actualTaxableRental = 0,
+        activeParticipation = false, elected = false, unsupported = false}) {
+        const c = FinancialConstants.retirementLimits.rothPhaseout;
+        const end = filingStatus === 'mfj' ? c.mfj.end : filingStatus === 'mfs' && !livedApartAllYear ? c.mfs.end : c.single.end;
+        const eligible = conversion > 0 && originalMAGI > end && (benefits > 0 || rentalIncome < 0 || rentalCarry > 0);
+        const available = eligible && !unsupported;
+        if (!available) return {eligible, available, applied: false, originalMAGI, magi: originalMAGI,
+            candidateMAGI: null, unsupported: eligible && unsupported};
+        const rental = this.calculateRentalAllowance({income: rentalIncome, carryIn: rentalCarry,
+            magi: rentalMAGI - conversion, activeParticipation, filingStatus, livedApartAllYear});
+        // AppendixB W1 excludes IRA/student deductions before refiguring benefits.
+        const otherIncome = incomeBeforeIRA - conversion + rental.taxableRental - actualTaxableRental;
+        const taxableBenefits = this.calculateSocialSecurityTaxable({benefits, otherIncome, taxExemptInterest,
+            filingStatus, mfsLivedApartAllYear: livedApartAllYear}).taxableBenefits;
+        const candidateMAGI = otherIncome + taxableBenefits;
+        const applied = elected && candidateMAGI < originalMAGI;
+        return {eligible, available, applied, originalMAGI, candidateMAGI,
+            magi: applied ? candidateMAGI : originalMAGI, rental, taxableBenefits, otherIncome, unsupported: false};
+    },
+
+    // Advisor-entered ScheduleE amount after basis/at-risk/PAL/excess-business-loss limits.
+    // https://www.irs.gov/instructions/i8582 (ordering and PTP separate treatment).
+    // Explicit zero is valid. Original amount is retained for the existing income summary.
+    reconcileK1Income: function ({reported = 0, useAllowed = false, allowed = 0}) {
+        const taxable = useAllowed ? allowed : reported;
+        return {reported, taxable, adjustment:taxable-reported, reconciled:useAllowed};
+    },
+    calculateRentalAllowance: function ({income, carryIn = 0, magi, activeParticipation = false,
+        filingStatus, livedApartAllYear = false}) {
+        const c = FinancialConstants, separate = filingStatus === 'mfs';
+        const losses = Math.max(0, -income) + Math.max(0, carryIn);
+        const passiveOffset = Math.min(Math.max(0, income), losses);
+        const ceiling = separate ? c.rentalMFSAllowance : c.passiveActivityLoss.maxDeduction;
+        const start = separate ? c.rentalMFSPhaseoutStart : c.passiveActivityLoss.agiPhaseout.min;
+        const allowance = activeParticipation && (!separate || livedApartAllYear)
+            ? Math.max(0, ceiling - Math.max(0, magi - start) * c.rentalAllowancePhaseoutRate) : 0;
+        const specialDeduction = Math.min(losses - passiveOffset, allowance);
+        return {magi, allowance, passiveOffset, specialDeduction,
+            taxableRental: Math.max(0, income) - passiveOffset - specialDeduction,
+            carryforward: losses - passiveOffset - specialDeduction};
+    },
+    // IRC68 after other itemized limitations; QBI computed without this reduction.
+    // incomeBeforeItemized = AGI less QBI and other below-AGI deductions.
+    calculateItemizedLimitation: function (itemized, incomeBeforeItemized, filingStatus) {
+        const brackets = FinancialConstants.federalBrackets[filingStatus];
+        const threshold = brackets[brackets.length - 1].min;
+        const amount = Math.max(0, itemized);
+        const reduction = Math.min(amount, Math.max(0, incomeBeforeItemized - threshold)) * FinancialConstants.itemizedReductionRate;
+        return {threshold, before: amount, reduction, allowed: amount - reduction};
+    },
+    // One qualified business or legally permitted aggregation, after loss allocation.
+    // Form 8995-A Schedule A, Parts II-IV: https://www.irs.gov/instructions/i8995a
+    // 2026 ranges: Rev. Proc. 2025-32; minimum: P.L.119-21 section 70105.
+    calculateQBI: function ({qualifiedIncome, taxableIncomeBeforeQBI, netCapitalGain = 0,
+        wages = 0, ubia = 0, isSSTB = false, filingStatus, verifiedActiveQBI = 0, patronQBI = 0, patronWages = 0}) {
+        const c = FinancialConstants.qbi, t = c.thresholds[filingStatus];
+        const phaseIn = Math.max(0, Math.min(1, (taxableIncomeBeforeQBI - t.min) / (t.max - t.min)));
+        const applicablePercentage = isSSTB ? 1 - phaseIn : 1;
+        const eligibleQBI = Math.max(0, qualifiedIncome) * applicablePercentage;
+        const tentativeComponent = eligibleQBI * c.deductionRate;
+        const wageLimit = Math.max(Math.max(0, wages) * c.wageRate,
+            Math.max(0, wages) * c.combinedWageRate + Math.max(0, ubia) * c.propertyRate) * applicablePercentage;
+        // SSTBs first apply Schedule A, then the SAME Part III phase-in as other businesses.
+        const componentBeforePatron = tentativeComponent - Math.max(0, tentativeComponent - wageLimit) * phaseIn;
+        // Reconciled ScheduleD lines2/4, not gross cooperative payments. Form8995-A lines14/15.
+        const patronReduction = Math.min(Math.max(0,patronQBI)*c.patronIncomeRate, Math.max(0,patronWages)*c.patronWageRate);
+        const component = Math.max(0,componentBeforePatron-patronReduction);
+        const incomeLimit = Math.max(0, taxableIncomeBeforeQBI - Math.max(0, netCapitalGain)) * c.deductionRate;
+        const normalDeduction = Math.min(component, incomeLimit);
+        const activeEligibleQBI = Math.min(Math.max(0, verifiedActiveQBI) * applicablePercentage, eligibleQBI);
+        const minimum = activeEligibleQBI >= c.minimumDeductionIncomeFloor ? c.minimumDeduction : 0;
+        return {qualifiedIncome, eligibleQBI, phaseIn, applicablePercentage, wageLimit, componentBeforePatron, patronReduction, component,
+            incomeLimit, normalDeduction, activeEligibleQBI, minimum, deduction: Math.max(normalDeduction, minimum)};
+    },
+    // Form8995-A ScheduleA then ScheduleC; each business retains its own wage/UBIA limits.
+    // https://www.irs.gov/instructions/i8995a ; https://www.irs.gov/pub/irs-dft/f8995a--dft.pdf
+    // Rows contain already-qualified income after allocable deductions, BEFORE SSTB/loss netting.
+    // Verified active amount is advisor-reconciled AFTER those adjustments; no automatic election.
+    calculateQBIBusinesses: function ({businesses = [], lossCarryIn = 0, taxableIncomeBeforeQBI,
+        netCapitalGain = 0, filingStatus, verifiedActiveQBI = 0}) {
+        const c = FinancialConstants.qbi, t = c.thresholds[filingStatus];
+        const phaseIn = Math.max(0, Math.min(1, (taxableIncomeBeforeQBI - t.min) / (t.max - t.min)));
+        const rows = businesses.map((b, index) => {
+            const applicablePercentage = b.isSSTB ? 1 - phaseIn : 1;
+            return {index, patronQBI:Math.max(0,Number(b.patronQBI)||0), patronWages:Math.max(0,Number(b.patronWages)||0), qualifiedIncome: Number(b.qualifiedIncome) || 0, applicablePercentage,
+                eligibleIncome: (Number(b.qualifiedIncome) || 0) * applicablePercentage,
+                wages: Math.max(0, Number(b.wages) || 0) * applicablePercentage,
+                ubia: Math.max(0, Number(b.ubia) || 0) * applicablePercentage};
+        });
+        const positive = rows.reduce((a,b) => a + Math.max(0,b.eligibleIncome),0);
+        const losses = Math.max(0,lossCarryIn) + rows.reduce((a,b) => a + Math.max(0,-b.eligibleIncome),0);
+        const allocatedLoss = Math.min(positive,losses);
+        rows.forEach(b => {
+            b.lossAllocated = positive > 0 ? allocatedLoss * Math.max(0,b.eligibleIncome) / positive : 0;
+            b.adjustedIncome = Math.max(0,b.eligibleIncome) - b.lossAllocated;
+            if (b.adjustedIncome <= 0) { b.wages = 0; b.ubia = 0; }
+            const detail = this.calculateQBI({qualifiedIncome:b.adjustedIncome, wages:b.wages, ubia:b.ubia,
+                taxableIncomeBeforeQBI, netCapitalGain, filingStatus, patronQBI:b.patronQBI, patronWages:b.patronWages});
+            b.componentBeforePatron=detail.componentBeforePatron; b.patronReduction=detail.patronReduction;
+            b.component = detail.component; b.wageLimit = detail.wageLimit;
+        });
+        const component = rows.reduce((a,b) => a+b.component,0);
+        const eligibleQBI = Math.max(0,positive-losses);
+        const incomeLimit = Math.max(0,taxableIncomeBeforeQBI-Math.max(0,netCapitalGain))*c.deductionRate;
+        const normalDeduction = Math.min(component,incomeLimit);
+        const activeEligibleQBI = Math.min(Math.max(0,verifiedActiveQBI),eligibleQBI);
+        const minimum = activeEligibleQBI >= c.minimumDeductionIncomeFloor ? c.minimumDeduction : 0;
+        return {rows, positive, losses, allocatedLoss, patronReduction:rows.reduce((a,b)=>a+b.patronReduction,0), carryforward:Math.max(0,losses-positive),
+            qualifiedIncome:rows.reduce((a,b)=>a+b.qualifiedIncome,0), eligibleQBI, phaseIn,
+            wageLimit:rows.reduce((a,b)=>a+b.wageLimit,0), component, incomeLimit, normalDeduction,
+            activeEligibleQBI, minimum, deduction:Math.max(normalDeduction,minimum)};
+    },
+    // Form8995-A PartIV lines28-37/42 and ScheduleA PartII (2026 draft).
+    // https://www.irs.gov/instructions/i8995a ; https://www.irs.gov/pub/irs-dft/f8995a--dft.pdf
+    // Separate REIT/PTP loss pool; no business wage limit or automatic active minimum.
+    // PTP amounts already pass basis/passive/other limits, before SSTB adjustment.
+    combineQBIWithREITPTP: function ({business, reitDividends = 0, ptpIncome = 0,
+        sstbPTPIncome = 0, lossCarryIn = 0, cooperativeDPAD = 0, taxableIncomeBeforeQBI = 0}) {
+        const applicablePercentage = 1 - business.phaseIn;
+        const adjustedPTP = ptpIncome + sstbPTPIncome * applicablePercentage;
+        const currentIncome = Math.max(0,reitDividends) + adjustedPTP;
+        const netIncome = currentIncome - Math.max(0,lossCarryIn);
+        const reitPTPComponent = Math.max(0,netIncome) * FinancialConstants.qbi.deductionRate;
+        const combinedComponent = business.component + reitPTPComponent;
+        const normalDeduction = Math.min(combinedComponent,business.incomeLimit);
+        // 2026 Form8995-A lines38-41: passed-through199A(g) after ordinary income cap,
+        // capped by taxable income less line37; then compare with active minimum once.
+        const allowedDPAD = Math.min(Math.max(0,cooperativeDPAD),Math.max(0,taxableIncomeBeforeQBI-normalDeduction));
+        return {...business, reitPTPDetails:{applicablePercentage,adjustedPTP,currentIncome,netIncome,
+            carryforward:Math.max(0,-netIncome),component:reitPTPComponent}, combinedComponent,
+            normalDeduction, allowedDPAD, disallowedDPAD:Math.max(0,cooperativeDPAD)-allowedDPAD,
+            deduction:Math.max(normalDeduction+allowedDPAD,business.minimum)};
+    },
+    // Pub. 590-A Worksheet 2-2, lines 6-11; 2026 Notice 2025-67 limits.
+    // https://www.irs.gov/publications/p590a
+    calculateRothIRAContributionLimit: function ({age, compensation, traditionalContribution = 0,
+        filingStatus, magi, mfsLivedApartAllYear = false}) {
+        const c = FinancialConstants.retirementLimits;
+        const phaseout = c.rothPhaseout[filingStatus === 'mfj' ? 'mfj' :
+            filingStatus === 'mfs' && !mfsLivedApartAllYear ? 'mfs' : 'single'];
+        const annualLimit = c.iraContribution + (age >= 50 ? c.iraCatchUp : 0);
+        const baseLimit = Math.max(0, Math.min(annualLimit, compensation)); // line 6
+        let phasedLimit = baseLimit;
+        if (magi >= phaseout.end) phasedLimit = 0;
+        else if (magi > phaseout.start && baseLimit > 0) {
+            const unrounded = baseLimit * (phaseout.end - magi) / (phaseout.end - phaseout.start);
+            phasedLimit = Math.max(c.iraPhaseoutMinimum,
+                Math.ceil(unrounded / c.iraDeductionRounding) * c.iraDeductionRounding);
+        }
+        const combinedRoom = Math.max(0, baseLimit - Math.max(0, traditionalContribution)); // line 10
+        return {annualLimit, baseLimit, phasedLimit, combinedRoom, phaseout,
+            limit: Math.min(phasedLimit, combinedRoom)}; // line 11, not phased limit minus contribution
+    },
+    // Pub. 590-A Worksheet 1-2 and Appendix B Worksheet 2; 2026 limits in constants.
+    // https://www.irs.gov/publications/p590a
+    calculateTraditionalIRADeduction: function ({contribution, rothContribution = 0, age, compensation,
+        covered, spouseCovered = false, filingStatus, magi, mfsLivedApartAllYear = false}) {
+        const c = FinancialConstants.retirementLimits;
+        const annualLimit = c.iraContribution + (age >= 50 ? c.iraCatchUp : 0);
+        const separateTogether = filingStatus === 'mfs' && !mfsLivedApartAllYear;
+        let phaseout = null;
+        if (separateTogether && (covered || spouseCovered)) phaseout = c.iraDeductionPhaseout.mfs;
+        else if (covered) phaseout = filingStatus === 'mfj' ? c.iraDeductionPhaseout.mfj_covered : c.iraDeductionPhaseout.single;
+        else if (filingStatus === 'mfj' && spouseCovered) phaseout = c.iraDeductionPhaseout.mfj_spouse_covered;
+        let deductionCeiling = annualLimit;
+        if (phaseout && magi >= phaseout.end) deductionCeiling = 0;
+        else if (phaseout && magi > phaseout.start) {
+            const unrounded = annualLimit * (phaseout.end - magi) / (phaseout.end - phaseout.start);
+            deductionCeiling = Math.min(annualLimit, Math.max(c.iraPhaseoutMinimum,
+                Math.ceil(unrounded / c.iraDeductionRounding) * c.iraDeductionRounding));
+        }
+        const contributionRoom = Math.max(0, Math.min(annualLimit, compensation) - Math.max(0, rothContribution));
+        const eligibleContribution = Math.min(Math.max(0, contribution), contributionRoom);
+        const deduction = Math.min(eligibleContribution, deductionCeiling);
+        return {annualLimit, deductionCeiling, compensation, contributionRoom, eligibleContribution, deduction,
+            nondeductibleContribution: eligibleContribution - deduction,
+            excessContribution: Math.max(0, contribution - eligibleContribution)};
+    },
+    // Schedule D lines 16/21; preserve signed category inputs and excess loss.
+    // Excess loss is distinct from carryforward; the worksheet below can preserve
+    // more loss when taxable income before its zero floor is negative.
+    calculateCapitalLoss: function (shortTerm, longTerm, filingStatus) {
+        const net = shortTerm + longTerm;
+        const c = FinancialConstants.capitalLoss;
+        const limit = filingStatus === 'mfs' ? c.annualDeductionMFS : c.annualDeduction;
+        const incomeForAGI = Math.max(net, -limit);
+        const deduction = Math.max(0, -incomeForAGI);
+        return {net, limit, incomeForAGI, deduction, excessLoss: Math.max(0, -net - deduction)};
+    },
+
+    // Schedule D Capital Loss Carryover Worksheet, lines 1-13.
+    // https://www.irs.gov/instructions/i1040sd
+    // Inputs are net Schedule D categories including any incoming carryovers.
+    calculateCapitalLossCarryover: function (shortTerm, longTerm, filingStatus, signedTaxableIncome) {
+        const loss = this.calculateCapitalLoss(shortTerm, longTerm, filingStatus);
+        if (loss.net >= 0) return {shortTerm: 0, longTerm: 0, absorbedLoss: 0};
+        const absorbedLoss = Math.min(loss.deduction, Math.max(0, signedTaxableIncome + loss.deduction)); // lines 3-4
+        const shortLoss = Math.max(0, -shortTerm); // line 5
+        const shortCarry = Math.max(0, shortLoss - absorbedLoss - Math.max(0, longTerm)); // line 8
+        const longCarry = Math.max(0, -longTerm - Math.max(0, shortTerm) - Math.max(0, absorbedLoss - shortLoss)); // line 13
+        return {shortTerm: shortCarry, longTerm: longCarry, absorbedLoss};
+    },
+
+    // Pub. 915 Worksheet 1, lines 8-19. https://www.irs.gov/publications/p915
+    // otherIncome is signed worksheet income AFTER its permitted adjustments,
+    // excluding benefits; do not subtract student-loan interest or Schedule 1-A.
+    // Annual own-retirement-benefit estimate; no first-year monthly test or family-record rules.
+    // https://www.ssa.gov/benefits/retirement/planner/whileworking.html
+    calculateSSEarningsTest: function ({benefits = 0, mode = 'received', earnings = null, beforeFRABenefits = null} = {}) {
+        const amount = Math.max(0, Number(benefits) || 0);
+        const validAmount = n => n !== null && n !== '' && Number.isFinite(Number(n)) && Number(n) >= 0;
+        const validMode = ['received', 'underFRA', 'reachesFRA', 'atFRA'].includes(mode);
+        const projection = mode === 'underFRA' || mode === 'reachesFRA';
+        const incomplete = !validMode || (amount > 0 && projection && (!validAmount(earnings)
+            || (mode === 'reachesFRA' && (!validAmount(beforeFRABenefits) || Number(beforeFRABenefits) > amount))));
+        const c = FinancialConstants.ssEarningsTest;
+        const cap = mode === 'reachesFRA' ? Math.min(amount, Number(beforeFRABenefits) || 0) : amount;
+        const reduction = projection && !incomplete ? Math.min(cap, Math.max(0, Number(earnings)
+            - (mode === 'underFRA' ? c.underFRALimit : c.fraYearLimit))
+            / (mode === 'underFRA' ? c.reductionRateUnderFRA : c.reductionRateFRAYear)) : 0;
+        return {benefits: amount, reduction, adjustedBenefits: amount - reduction, incomplete, mode};
+    },
+
+    calculateSocialSecurityTaxable: function ({benefits, otherIncome, taxExemptInterest = 0,
+        filingStatus, mfsLivedApartAllYear = false}) {
+        const c = FinancialConstants.socialSecurity;
+        const netBenefits = Math.max(0, benefits);
+        const provisionalIncome = Math.max(0, otherIncome + taxExemptInterest + netBenefits * c.lowerInclusionRate);
+        const maxTaxable = netBenefits * c.upperInclusionRate;
+        if (filingStatus === 'mfs' && !mfsLivedApartAllYear) {
+            return {provisionalIncome, taxableBenefits: Math.min(maxTaxable, provisionalIncome * c.upperInclusionRate)};
+        }
+        const thresholds = c.taxationThresholds[filingStatus === 'mfj' ? 'mfj' : 'single'];
+        const excess = Math.max(0, provisionalIncome - thresholds.lower);
+        const lowerTier = Math.min(netBenefits * c.lowerInclusionRate,
+            Math.min(excess, thresholds.upper - thresholds.lower) * c.lowerInclusionRate);
+        const upperTier = Math.max(0, provisionalIncome - thresholds.upper) * c.upperInclusionRate;
+        return {provisionalIncome, taxableBenefits: Math.min(maxTaxable, lowerTier + upperTier)};
+    },
+    // Schedule D Tax Worksheet, 2025 final, with2026 indexed brackets.
+    // https://www.irs.gov/instructions/i1040sd ; Rev. Proc.2025-32.
+    // Inputs18/19 are reconciled Schedule D amounts already included in net gains.
+    // Full Form4952 line4e used: election first consumes net gain, then QD.
+    // Alternative dotted-line4e election allocation and Form2555 remain outside scope.
+    // Continuous bracket planning estimate (not IRS $50 tax-table bins below100000).
+    calculateScheduleDTax: function ({taxableIncome, filingStatus, qualifiedDividends = 0,
+        netLongGain = 0, election = 0, collectibles = 0, unrecaptured = 0}) {
+        const l = Array(48).fill(0), key = this.normalizeFilingStatus(filingStatus);
+        const b = FinancialConstants.capitalGainsBrackets[key], rates = FinancialConstants.specialCapitalGainsRates;
+        l[1] = Math.max(0, taxableIncome); l[2] = Math.max(0, qualifiedDividends);
+        l[4] = Math.max(0, netLongGain); l[3] = Math.min(Math.max(0, election), l[2] + l[4]);
+        l[5] = Math.max(0, l[3] - l[4]); l[6] = Math.max(0, l[2] - l[5]);
+        l[7] = l[4]; l[8] = Math.min(l[3], l[4]); l[9] = Math.max(0, l[7] - l[8]);
+        l[10] = l[6] + l[9]; l[11] = Math.max(0, collectibles) + Math.max(0, unrecaptured);
+        l[12] = Math.min(l[9], l[11]); l[13] = l[10] - l[12];
+        l[14] = Math.max(0, l[1] - l[13]); l[15] = b[0].max;
+        l[16] = Math.min(l[1], l[15]); l[17] = Math.min(l[14], l[16]);
+        l[18] = Math.max(0, l[1] - l[10]);
+        l[19] = Math.min(l[1], FinancialConstants.federalBrackets[key][3].max);
+        l[20] = Math.min(l[14], l[19]); l[21] = Math.max(l[18], l[20]);
+        l[22] = l[16] - l[17];
+        if (l[1] !== l[16]) {
+            l[23] = Math.min(l[1], l[13]); l[24] = l[22]; l[25] = Math.max(0, l[23] - l[24]);
+            l[26] = b[1].max; l[27] = Math.min(l[1], l[26]); l[28] = l[21] + l[22];
+            l[29] = Math.max(0, l[27] - l[28]); l[30] = Math.min(l[25], l[29]);
+            l[31] = l[30] * b[1].rate; l[32] = l[24] + l[30];
+            if (l[1] !== l[32]) {
+                l[33] = l[23] - l[32]; l[34] = l[33] * b[2].rate;
+                if (unrecaptured > 0) {
+                    l[35] = Math.min(l[9], unrecaptured); l[36] = l[10] + l[21]; l[37] = l[1];
+                    l[38] = Math.max(0, l[36] - l[37]); l[39] = Math.max(0, l[35] - l[38]);
+                    l[40] = l[39] * rates.unrecaptured;
+                }
+                if (collectibles > 0) {
+                    l[41] = l[21] + l[22] + l[30] + l[33] + l[39];
+                    l[42] = Math.max(0, l[1] - l[41]); l[43] = l[42] * rates.collectibles;
+                }
+            }
+        }
+        l[44] = this.calculateFederalTax(l[21], key);
+        l[45] = l[31] + l[34] + l[40] + l[43] + l[44];
+        l[46] = this.calculateFederalTax(l[1], key); l[47] = Math.min(l[45], l[46]);
+        const ordinaryCeilingApplied = l[46] < l[45];
+        // Display components sum to the selected tax; retain raw worksheet lines separately.
+        return {lines: l, tax: l[47], ordinaryCeilingApplied,
+            ordinaryTax: ordinaryCeilingApplied ? l[46] : l[44],
+            gainTax: ordinaryCeilingApplied ? 0 : l[31] + l[34] + l[40] + l[43],
+            highestRate: ordinaryCeilingApplied ? 0 : l[42] > 0 ? rates.collectibles : l[39] > 0 ? rates.unrecaptured : l[33] > 0 ? b[2].rate : l[30] > 0 ? b[1].rate : 0};
+    },
+    // Form 6251 Parts I-III; 2026 amounts from Rev. Proc. 2025-32.
+    // https://www.irs.gov/pub/irs-pdf/f6251.pdf (2025 final worksheet)
+    // https://www.irs.gov/pub/irs-dft/f6251--dft.pdf (2026 draft, recheck at release)
+    // Supported branch: ordinary/0-15-20% gains; caller may supply reconciled AMT gain amount.
+    // Other AMTI adjustments are advisor-reconciled, not computed from basis schedules.
+    // Special rates use reconciled Schedule D inputs; no FTC or Form2555. Form6251 PartsI/III: https://www.irs.gov/pub/irs-pdf/f6251.pdf
+    calculateAMT: function ({agi, totalDeductions, seniorDeduction = 0, standardAddback = 0,
+        saltAddback = 0, itemizedReduction = 0, iso = 0, privateActivityInterest = 0, otherAdjustments = 0, filingStatus,
+        preferentialIncome = 0, regularOrdinaryIncome = 0, regularTaxBeforeCredits,
+        unrecapturedGain = 0, totalPreferentialIncome = preferentialIncome + unrecapturedGain,
+        regularLine21 = regularOrdinaryIncome}) {
+        const c = FinancialConstants.amt, brackets = FinancialConstants.capitalGainsBrackets[filingStatus];
+        const breakpoint = filingStatus === 'mfs' ? c.breakpointMFS : c.breakpoint;
+        const ordinaryTax = amount => Math.min(amount, breakpoint) * c.lowerRate + Math.max(0, amount - breakpoint) * c.upperRate;
+        const deductionBridge = totalDeductions - seniorDeduction; // line 1a
+        const incomeAfterDeductions = agi - deductionBridge; // line 1b remains signed
+        // IRC56(b)(1)(E): section68 does not apply for AMT.
+        const amtiBeforeMFS = incomeAfterDeductions + standardAddback + saltAddback - itemizedReduction + iso + privateActivityInterest + otherAdjustments;
+        const compute = beforeMFS => {
+            // IRC55(d)(2), as modified by55(d)(4)(A)(ii); PL119-21 section70107.
+            // Both occurrences of25percent in paragraph2 become50percent in2026.
+            const mfsExhaustion = c.phaseoutThreshold.mfs + c.exemption.mfs / c.phaseoutRate;
+            const mfsAdjustment = filingStatus === 'mfs'
+                ? Math.min(c.exemption.mfs, Math.max(0, beforeMFS - mfsExhaustion) * c.phaseoutRate) : 0;
+            const income = beforeMFS + mfsAdjustment;
+            const exemption = Math.max(0, c.exemption[filingStatus] - Math.max(0, income - c.phaseoutThreshold[filingStatus]) * c.phaseoutRate);
+            const taxableAmti = Math.max(0, income - exemption); // lines 6/12
+            const gains = Math.min(taxableAmti, Math.max(0, preferentialIncome)); // line22
+            const eligible = Math.min(Math.max(0, preferentialIncome) + Math.max(0, unrecapturedGain),
+                Math.max(preferentialIncome, totalPreferentialIncome)); // line15; invalid cap flagged below
+            const ordinary = taxableAmti - Math.min(taxableAmti, eligible); // line17
+            const zeroRoom = Math.max(0, brackets[0].max - regularOrdinaryIncome); // regular line14
+            const zeroGains = Math.min(zeroRoom, gains);
+            const fifteenRoom = Math.max(0, brackets[1].max - zeroRoom - regularLine21); // distinct regular line21
+            const fifteenGains = Math.min(gains - zeroGains, fifteenRoom);
+            const twentyGains = gains - zeroGains - fifteenGains;
+            const twentyFiveGains = unrecapturedGain > 0 ? Math.max(0, taxableAmti - ordinary - gains) : 0;
+            const preferentialTax = ordinaryTax(ordinary) + fifteenGains * brackets[1].rate
+                + twentyGains * brackets[2].rate + twentyFiveGains * FinancialConstants.specialCapitalGainsRates.unrecaptured;
+            const tentativeMinimumTax = Math.min(preferentialTax, ordinaryTax(taxableAmti)); // line 40
+            return {amti: income, mfsAdjustment, exemption, taxableAmti, ordinary, zeroGains, fifteenGains, twentyGains, twentyFiveGains, tentativeMinimumTax};
+        };
+        const result = compute(amtiBeforeMFS), comparisonTax = Math.max(0, regularTaxBeforeCredits);
+        const amtLiability = Math.max(0, result.tentativeMinimumTax - comparisonTax);
+        const amtCushion = Math.max(0, comparisonTax - result.tentativeMinimumTax);
+        // Solve for an AMT-only ordinary adjustment, keeping regular tax/gains fixed.
+        // This avoids extending a phaseout marginal rate beyond exemption exhaustion.
+        let amtDistance = 0;
+        if (amtCushion > 0) {
+            let low = 0, high = Math.max(1, amtCushion / c.lowerRate);
+            while (compute(amtiBeforeMFS + high).tentativeMinimumTax < comparisonTax) high *= 2;
+            for (let i = 0; i < 60; i++) {
+                const mid = (low + high) / 2;
+                if (compute(amtiBeforeMFS + mid).tentativeMinimumTax < comparisonTax) low = mid; else high = mid;
+            }
+            amtDistance = high;
+        }
+        const highIncomeMFS = result.mfsAdjustment > 0;
+        return {...result, amtiBeforeMFS, deductionBridge, incomeAfterDeductions, standardAddback, saltAddback,
+            seniorAddback: seniorDeduction, itemizedReduction, iso, privateActivityInterest, otherAdjustments, preferentialIncome, comparisonTax,
+            amtLiability, amtCushion, amtDistance, highIncomeMFS, unrecapturedGain, totalPreferentialIncome,
+            inputReviewRequired: totalPreferentialIncome < preferentialIncome};
+    },
+    // Schedule 1-A (2025), Parts I-VI: https://www.irs.gov/pub/irs-pdf/f1040s1a.pdf
+    // These provisions also apply in 2026. Inputs are already-qualified amounts;
+    // MAGI includes statutory foreign/territorial exclusions, not municipal interest.
+    // Schedule1-A PartI lines1-3 and ScheduleA line5e worksheet lines2-4
+    // use the same four entered form amounts. These are not NIIT modifications.
+    // https://www.irs.gov/pub/irs-pdf/f1040s1a.pdf ; https://www.irs.gov/instructions/i1040sca
+    // Return-specific excluded amounts already removed from entered taxable income.
+    // Pub590-A W1-1/W2-1/AppendixB W1; Pub915 W1; Pub970 W4-1; Form8582 line6.
+    // https://www.irs.gov/publications/p590a ; https://www.irs.gov/publications/p915
+    // https://www.irs.gov/publications/p970 ; https://www.irs.gov/instructions/i8582
+    calculateExcludedIncomeAddbacks: function (data = {}) {
+        const n = key => Math.max(0, Number(data[key]) || 0);
+        const foreign = n('deductionMagi2555Line45'), housing = n('deductionMagi2555Line50');
+        const territories = n('deductionMagiPuertoRico') + n('deductionMagi4563Line15');
+        const bond = n('magiExcludedSavingsBondInterest'), adoption = n('magiExcludedAdoptionBenefits');
+        return {ira: foreign + housing + bond + adoption,
+            // AppendixB line4 omits housing deduction; line18 adds it to final IRA MAGI.
+            preliminaryBenefits: foreign + territories + bond + adoption,
+            benefits: foreign + housing + territories + bond + adoption,
+            studentLoan: foreign + housing + territories,
+            rental: bond + adoption,
+            any: foreign + housing + territories + bond + adoption > 0};
+    },
+
+    calculateSchedule1AAndSaltMAGI: function ({agi, puertoRico = 0, form2555Line45 = 0,
+        form2555Line50 = 0, form4563Line15 = 0}) {
+        const addbacks = Math.max(0, puertoRico) + Math.max(0, form2555Line45)
+            + Math.max(0, form2555Line50) + Math.max(0, form4563Line15);
+        return {addbacks, schedule1AMAGI: agi + addbacks, saltMAGI: agi + addbacks};
+    },
+
+    calculateSchedule1A: function ({magi, filingStatus, tips = 0, overtime = 0, autoInterest = 0, seniors = 0}) {
+        const c = FinancialConstants.obbba, joint = filingStatus === 'mfj';
+        const excess = threshold => Math.max(0, magi - threshold);
+        const stepped = (amount, cap, threshold, rate, round) => Math.max(0,
+            Math.min(Math.max(0, amount), cap) - round(excess(threshold) / c.phaseoutIncrement) * c.phaseoutIncrement * rate);
+        const eligible = filingStatus !== 'mfs';
+        const tipsDeduction = eligible ? stepped(tips, c.tips.maxDeduction,
+            joint ? c.tips.phaseoutThresholdMFJ : c.tips.phaseoutThresholdSingleHOH, c.tips.phaseoutRate, Math.floor) : 0;
+        const overtimeDeduction = eligible ? stepped(overtime, joint ? c.overtime.maxMFJ : c.overtime.maxSingleHOH,
+            joint ? c.overtime.phaseoutThresholdMFJ : c.overtime.phaseoutThresholdSingleHOH, c.overtime.phaseoutRate, Math.floor) : 0;
+        const autoLoanDeduction = stepped(autoInterest, c.autoLoanInterest.maxDeduction,
+            joint ? c.autoLoanInterest.phaseoutThresholdMFJ : c.autoLoanInterest.phaseoutThresholdSingle,
+            c.autoLoanInterest.phaseoutRate, Math.ceil);
+        const seniorCount = Math.min(joint ? 2 : 1, Math.max(0, Math.floor(seniors)));
+        const obbbaSeniorDeduction = eligible ? seniorCount * Math.max(0, c.senior65Plus.amount -
+            excess(joint ? c.senior65Plus.phaseoutThresholdMFJ : c.senior65Plus.phaseoutThresholdSingle) * c.senior65Plus.phaseoutRate) : 0;
+        return {tipsDeduction, overtimeDeduction, autoLoanDeduction, obbbaSeniorDeduction,
+            total: tipsDeduction + overtimeDeduction + autoLoanDeduction + obbbaSeniorDeduction};
+    },
+
+    // IRC 164(b)(6); Schedule A line 5e worksheet reduces the cap, not taxes paid.
+    // 2026 parameters: https://www.irs.gov/forms-pubs/correction-to-state-and-local-income-tax-deduction-amount-in-the-2026-form-1040-es
+    calculateSaltDeduction: function (taxesPaid, magi, filingStatus) {
+        const c = FinancialConstants.salt, separate = filingStatus === 'mfs';
+        const cap = c.limit; // Worksheet starts with full limit; MFS halves only after phase-down.
+        const threshold = separate ? c.phasedownThresholdMFS : c.phasedownThreshold;
+        const floor = c.phasedownFloor;
+        const reducedCap = Math.max(floor, cap - Math.max(0, magi - threshold) * c.phasedownRate);
+        // ScheduleA line5e worksheet, line10: half the reduced limitation for MFS.
+        // https://www.irs.gov/instructions/i1040sca
+        return Math.min(Math.max(0, taxesPaid), reducedCap / (separate ? 2 : 1));
+    },
+    /**
+     * Shared bracket walker — THE one implementation every tool should use.
+     * brackets: [{min, max, rate}, ...] sorted ascending; max may be Infinity.
+     * Returns total tax on `amount` walked through the brackets.
+     */
+    applyBrackets: function (amount, brackets) {
+        if (typeof amount !== 'number' || isNaN(amount) || amount <= 0) return 0;
+        if (!Array.isArray(brackets)) return 0;
+        let tax = 0, remaining = amount;
+        for (const bracket of brackets) {
+            const width = (bracket.max === Infinity ? Infinity : bracket.max - bracket.min);
+            const taxableInBracket = Math.min(remaining, width);
+            tax += taxableInBracket * bracket.rate;
+            remaining -= taxableInBracket;
+            if (remaining <= 0) break;
+        }
+        return Math.round(tax * 100) / 100;
+    },
+
+    /** Map common filing-status spellings to bracket keys. */
+    normalizeFilingStatus: function (fs) {
+        const map = {
+            mfj: 'mfj', married_joint: 'mfj', widow: 'mfj', qss: 'mfj',
+            single: 'single',
+            mfs: 'mfs', married_separate: 'mfs',
+            hoh: 'hoh', head_household: 'hoh'
+        };
+        return map[fs] || 'mfj';
+    },
+
+    calculateFederalTax: function (taxableIncome, filingStatus) {
+        // Validate input
+        if (typeof taxableIncome !== 'number' || isNaN(taxableIncome)) return 0;
+        if (taxableIncome < 0) taxableIncome = 0;
+
+        const key = this.normalizeFilingStatus(filingStatus);
+        const brackets = FinancialConstants.federalBrackets[key] || FinancialConstants.federalBrackets.mfj;
+        return this.applyBrackets(taxableIncome, brackets);
+    },
+
+    getMarginalRate: function (taxableIncome, filingStatus) {
+        filingStatus = filingStatus || 'mfj';
+        const brackets = FinancialConstants.federalBrackets[filingStatus] || FinancialConstants.federalBrackets.mfj;
+        for (const bracket of brackets) {
+            if (taxableIncome <= bracket.max) return bracket.rate;
+        }
+        return 0.37;
+    },
+
+    calculateCapitalGainsTax: function (gain, ordinaryIncome, filingStatus) {
+        // Validate inputs
+        if (typeof gain !== 'number' || isNaN(gain) || gain < 0) return 0;
+        if (typeof ordinaryIncome !== 'number' || isNaN(ordinaryIncome)) ordinaryIncome = 0;
+
+        filingStatus = filingStatus || 'mfj';
+        const brackets = FinancialConstants.capitalGainsBrackets[filingStatus] || FinancialConstants.capitalGainsBrackets.mfj;
+
+        // Verify brackets are sorted (defensive check)
+        for (let i = 1; i < brackets.length; i++) {
+            if (brackets[i].min < brackets[i - 1].min) {
+                console.error('Capital gains brackets not sorted correctly');
+            }
+        }
+
+        let tax = 0, gainRemaining = gain;
+
+        for (const bracket of brackets) {
+            if (ordinaryIncome >= bracket.max) continue;
+            const spaceInBracket = bracket.max - Math.max(ordinaryIncome, bracket.min);
+            const taxableInBracket = Math.min(gainRemaining, spaceInBracket);
+            tax += taxableInBracket * bracket.rate;
+            gainRemaining -= taxableInBracket;
+            if (gainRemaining <= 0) break;
+        }
+        return Math.round(tax * 100) / 100; // Round to cents
+    },
+
+    calculateFICA: function (wages, ytdWages) {
+        ytdWages = ytdWages || 0;
+        const fica = FinancialConstants.fica;
+        const ssWages = Math.min(wages, Math.max(0, fica.socialSecurityWageBase - ytdWages));
+        const ssTax = ssWages * fica.socialSecurityRate;
+        const medicareTax = wages * fica.medicareRate;
+        return { socialSecurity: ssTax, medicare: medicareTax, total: ssTax + medicareTax };
+    },
+
+    // P2-014: index of the IRMAA tier for a MAGI, honoring exclusive upper bounds.
+    irmaaTierIndex: function (magi, filingStatus) {
+        const t = FinancialConstants.irmaa.thresholds;
+        const tiers = t[filingStatus] || t.single;
+        for (let i = 0; i < tiers.length; i++) {
+            const tier = tiers[i];
+            if (tier.exclusiveMax ? magi < tier.magiMax : magi <= tier.magiMax) return i;
+        }
+        return tiers.length - 1;
+    },
+
+    calculateRMD: function (age, balance) {
+        if (age < FinancialConstants.rmdStartAge) return 0;
+        // Validate balance - must be non-negative number
+        if (typeof balance !== 'number' || isNaN(balance) || balance < 0) {
+            console.error('calculateRMD: Invalid balance:', balance);
+            return 0;
+        }
+        // Use factor for age, clamped to 72-120 range
+        const clampedAge = Math.max(72, Math.min(age, 120));
+        const factor = FinancialConstants.rmdFactors[clampedAge];
+        // Guard against missing or invalid factor - fail loudly
+        if (!factor || factor <= 0 || isNaN(factor)) {
+            console.error(`calculateRMD: Invalid RMD factor for age ${age}:`, factor);
+            throw new Error(`Invalid RMD factor for age ${age}. Check rmdFactors table.`);
+        }
+        return Math.round((balance / factor) * 100) / 100; // Round to cents
+    },
+
+    adjustSSBenefit: function (fraBenefit, claimingAge) {
+        const factor = FinancialConstants.socialSecurity.claimingFactors[claimingAge] || 1.0;
+        return fraBenefit * factor;
+    },
+
+    getBracketRoom: function (taxableIncome, targetRate, filingStatus) {
+        filingStatus = filingStatus || 'mfj';
+        const brackets = FinancialConstants.federalBrackets[filingStatus] || FinancialConstants.federalBrackets.mfj;
+        for (const bracket of brackets) {
+            if (bracket.rate === targetRate) {
+                return Math.max(0, bracket.max - taxableIncome);
+            }
+        }
+        return 0;
+    },
+
+    getStandardDeduction: function (filingStatus, age65Plus, blind, numOver65) {
+        filingStatus = filingStatus || 'mfj';
+        numOver65 = numOver65 || (age65Plus ? 1 : 0);
+
+        let deduction = FinancialConstants.standardDeduction[filingStatus] || FinancialConstants.standardDeduction.mfj;
+
+        // Additional for age 65+ or blind
+        const additional = (filingStatus === 'single' || filingStatus === 'hoh')
+            ? FinancialConstants.standardDeduction.additionalSingleHOH
+            : FinancialConstants.standardDeduction.additionalMFJ;
+
+        deduction += additional * numOver65;
+        if (blind) deduction += additional;
+
+        return deduction;
+    },
+
+    // 26CFR1.1411-4(f)(3),(7)(ii): eligible itemized pool limited by total allowed itemized deductions.
+    // https://www.ecfr.gov/current/title-26/section-1.1411-4
+    // IRC68 as replaced by PL119-21 section70111 applies to all itemized deductions in2026.
+    // The former68(c) exceptions in the regulation's historical examples no longer exist.
+    // Interpretation pending final2026 Form8960 instructions; no proportional allocation assumed.
+    // Inputs already pass their category limits and eligibility review. Additional deductions
+    // exclude expenses already netted from income; no automatic NIIT-only carryforward.
+    calculateNIITDeductions: function ({itemizing, allowedItemized = 0, investmentInterest = 0,
+        allocableTaxes = 0, otherItemized = 0, additionalDeductions = 0}) {
+        const eligibleItemized = Math.max(0, investmentInterest) + Math.max(0, allocableTaxes) + Math.max(0, otherItemized);
+        const itemizedCap = itemizing ? Math.max(0, allowedItemized) : 0;
+        const allowedNIITItemized = Math.min(eligibleItemized, itemizedCap);
+        const nonItemized = Math.max(0, additionalDeductions);
+        return {eligibleItemized, itemizedCap, allowedNIITItemized,
+            itemizedDisallowed: eligibleItemized - allowedNIITItemized, nonItemized,
+            total: allowedNIITItemized + nonItemized};
+    },
+    calculateNIIT: function (magi, netInvestmentIncome, filingStatus) {
+        // Validate inputs
+        if (typeof magi !== 'number' || isNaN(magi)) return 0;
+        if (typeof netInvestmentIncome !== 'number' || isNaN(netInvestmentIncome) || netInvestmentIncome < 0) return 0;
+
+        filingStatus = filingStatus || 'mfj';
+        const threshold = FinancialConstants.niit.threshold[filingStatus] || 250000;
+        const excessMAGI = Math.max(0, magi - threshold);
+        const taxableAmount = Math.min(excessMAGI, netInvestmentIncome);
+        return Math.round(taxableAmount * FinancialConstants.niit.rate * 100) / 100;
+    }
+};
+
+// Make available globally
+if (typeof window !== 'undefined') {
+    window.FinancialConstants = FinancialConstants;
+    window.TaxCalculator = TaxCalculator;
+}
+
+</script>
+<script>/* inlined: state-manager.js */
+/**
+ * Global State Manager for Financial Dashboard
+ * Handles cross-tool communication via localStorage + postMessage
+ * Version 3.0 — P3-007/008/009/010/012/013, September 21, 2026.
+ * A successful mutation returns the persisted state; validation/storage failures throw.
+ */
+
+const GlobalStateManager = {
+    STORAGE_KEY: 'financialDashboard_globalState',
+    // Legacy keys to migrate from (will be cleaned up after migration)
+    LEGACY_PROFILE_KEY: 'dm_client_profile_v1',
+
+    // Income type definitions
+    INCOME_TYPES: {
+        'w2': { name: 'W-2 Wages', hasFICA: true, has401k: true },
+        'w2_bonus': { name: 'W-2 Bonus/Commission', hasFICA: true, has401k: true },
+        '1099r_pension': { name: '1099-R Pension', hasFICA: false, has401k: false },
+        '1099r_ira': { name: '1099-R IRA Distribution', hasFICA: false, has401k: false },
+        'ssa_1099': { name: 'Social Security (SSA-1099)', hasFICA: false, has401k: false },
+        '1099_div': { name: '1099-DIV Dividends', hasFICA: false, has401k: false },
+        '1099_int': { name: '1099-INT Interest', hasFICA: false, has401k: false },
+        '1099_nec': { name: '1099-NEC Self-Employment', hasFICA: false, has401k: false, hasSETax: true },
+        'k1': { name: 'K-1 Partnership/S-Corp', hasFICA: false, has401k: false },
+        'rental': { name: 'Rental Income', hasFICA: false, has401k: false },
+        'deferred_comp': { name: 'Deferred Compensation', hasFICA: false, has401k: false },
+        'other': { name: 'Other Income', hasFICA: false, has401k: false }
+    },
+
+    // Asset account type definitions
+    ASSET_TYPES: {
+        // Retirement - Pre-Tax
+        '401k': { name: '401(k)', category: 'retirement', taxType: 'preTax' },
+        '403b': { name: '403(b)', category: 'retirement', taxType: 'preTax' },
+        '457b': { name: '457(b)', category: 'retirement', taxType: 'preTax' },
+        'trad_ira': { name: 'Traditional IRA', category: 'retirement', taxType: 'preTax' },
+        'sep_ira': { name: 'SEP IRA', category: 'retirement', taxType: 'preTax' },
+        'simple_ira': { name: 'SIMPLE IRA', category: 'retirement', taxType: 'preTax' },
+        'rollover_ira': { name: 'Rollover IRA', category: 'retirement', taxType: 'preTax' },
+        'inherited_ira': { name: 'Inherited IRA', category: 'retirement', taxType: 'preTax' },
+        'pension_db': { name: 'Pension (DB)', category: 'retirement', taxType: 'preTax' },
+        'annuity': { name: 'Annuity', category: 'retirement', taxType: 'preTax' },
+        // Retirement - Roth
+        'roth_ira': { name: 'Roth IRA', category: 'retirement', taxType: 'roth' },
+        'roth_401k': { name: 'Roth 401(k)', category: 'retirement', taxType: 'roth' },
+        // Investment
+        'taxable_ind': { name: 'Individual Taxable', category: 'investment', taxType: 'taxable' },
+        'taxable_joint': { name: 'Joint Taxable', category: 'investment', taxType: 'taxable' },
+        'trust': { name: 'Trust', category: 'investment', taxType: 'taxable' },
+        // Cash & Savings
+        'savings': { name: 'Savings/Checking', category: 'cash', taxType: 'taxable' },
+        'hsa': { name: 'HSA', category: 'cash', taxType: 'hsa' },
+        '529': { name: '529 Plan', category: 'cash', taxType: 'taxFree' },
+        // Real Estate & Other
+        'primary_home': { name: 'Primary Residence', category: 'property', taxType: 'property' },
+        'investment_property': { name: 'Investment Property', category: 'property', taxType: 'property' },
+        'other_real_estate': { name: 'Other Real Estate', category: 'property', taxType: 'property' },
+        'business_equity': { name: 'Business Equity', category: 'other', taxType: 'other' },
+        'other': { name: 'Other Assets', category: 'other', taxType: 'other' }
+    },
+
+    // Liability type definitions
+    LIABILITY_TYPES: {
+        'mortgage': { name: 'Mortgage (Primary)' },
+        'mortgage_inv': { name: 'Mortgage (Investment)' },
+        'auto': { name: 'Auto Loan' },
+        'student': { name: 'Student Loan' },
+        'heloc': { name: 'Home Equity LOC' },
+        'credit_card': { name: 'Credit Cards' },
+        'other': { name: 'Other Liabilities' }
+    },
+
+    // Subscriber callbacks (initialized on the object so subscribe() is safe
+    // to call before init() runs)
+    listeners: [],
+
+    // Default state structure
+    defaultState: {
+        schemaVersion: 3,
+        profileId: 'guest',
+        client1: {
+            name: '',
+            dob: null,
+            age: 60,
+            retirementAge: 65,
+            lifeExpectancy: 95
+        },
+        client2: {
+            enabled: false,
+            name: '',
+            dob: null,
+            age: 58,
+            retirementAge: 65,
+            lifeExpectancy: 95
+        },
+        filingStatus: 'mfj',
+        state: 'MO',
+        // Income sources array (dynamic list)
+        incomeSources: [],
+        // Asset accounts array (dynamic list)
+        assets: [],
+        // Liabilities array (dynamic list)
+        liabilities: [],
+        // Legacy portfolio totals (computed from assets)
+        portfolio: {
+            preTax: 0,
+            roth: 0,
+            taxable: 0,
+            cash: 0
+        },
+        socialSecurity: {
+            client1FRA: 0,
+            client1ClaimAge: 67,
+            client2FRA: 0,
+            client2ClaimAge: 67
+        },
+        spending: {
+            essential: 60000,
+            discretionary: 30000,
+            healthcarePre: 18000,
+            healthcarePost: 8000
+        },
+        lastUpdated: null
+    },
+
+    /**
+     * Initialize state manager
+     */
+    init: function () {
+        if (this.initialized) return this;
+        this.initialized = true;
+        // Migrate any legacy data first
+        this.migrateLegacyData();
+        // Give older and newly opened profiles a stable identity before consumers save.
+        const initial = this.getState();
+        if (initial.profileId === 'guest') this.setState({}, false);
+
+        // Listen for storage changes from other tabs/tools
+        window.addEventListener('storage', (e) => {
+            if (e.key === this.STORAGE_KEY) {
+                if (e.newValue === null) {
+                    // Key was removed (e.g. clearAll in another tab)
+                    this.notifyListeners(this.clone(this.defaultState));
+                    return;
+                }
+                try {
+                    this.notifyListeners(this.normalizeState(JSON.parse(e.newValue)));
+                } catch (err) {
+                    console.error('GlobalStateManager: Ignoring corrupt storage event:', err);
+                }
+            }
+        });
+
+        // Listen for postMessage from parent/child frames
+        // SECURITY: only accept state messages from our own origin
+        window.addEventListener('message', (e) => {
+            if (e.origin !== window.location.origin) return;
+            if (e.data && e.data.type === 'STATE_UPDATE') {
+                try { this.replaceState(e.data.payload, false, false); }
+                catch (err) { console.warn('State message rejected:', err); }
+            }
+            if (e.data && e.data.type === 'STATE_REQUEST') {
+                this.broadcastState();
+            }
+            if (e.data && e.data.type === 'PROFILE_UPDATED') {
+                try { this.replaceState(e.data.payload, false, false); }
+                catch (err) { console.warn('Profile message rejected:', err); }
+            }
+        });
+
+        return this;
+    },
+
+    /**
+     * Migrate data from legacy storage keys
+     */
+    migrateLegacyData: function () {
+        try {
+            // Check for old dm_client_profile_v1 data
+            const legacyProfile = localStorage.getItem(this.LEGACY_PROFILE_KEY);
+            if (legacyProfile) {
+                const legacy = JSON.parse(legacyProfile);
+                const currentState = this.getState();
+
+                // Only migrate if we don't have data already
+                if (!localStorage.getItem(this.STORAGE_KEY) && legacy.personal?.name) {
+                    const migrated = {
+                        client1: {
+                            name: legacy.personal?.name || '',
+                            salary: legacy.income?.salary || 0
+                        },
+                        filingStatus: legacy.personal?.filingStatus || 'mfj',
+                        portfolio: {
+                            preTax: legacy.assets?.trad || 0,
+                            roth: legacy.assets?.roth || 0,
+                            taxable: legacy.assets?.taxable || 0
+                        },
+                        socialSecurity: {
+                            client1FRA: legacy.income?.ss || 0
+                        }
+                    };
+
+                    // If birthYear exists, calculate DOB (Jan 1)
+                    if (legacy.personal?.birthYear) {
+                        migrated.client1.dob = legacy.personal.birthYear + '-01-01';
+                        migrated.client1.age = this.calculateAge(migrated.client1.dob);
+                    }
+
+                    // Keep the legacy source as a recovery copy. A failed write throws
+                    // before migration is reported as successful (P3-007).
+                    this.replaceState(migrated, false);
+                    console.log('GlobalStateManager: Migrated legacy profile data');
+                }
+                // Do not delete an unrelated or unrecognized legacy profile.
+            }
+        } catch (e) {
+            console.error('GlobalStateManager: Legacy migration failed:', e);
+        }
+    },
+
+    /**
+     * Calculate age from date of birth (timezone-aware)
+     */
+    calculateAge: function (dob) {
+        if (!dob) return null;
+        if (!this.validDate(dob)) return null;
+        // Parse date parts to avoid timezone issues
+        const parts = String(dob).split('-');
+        if (parts.length !== 3) return null;
+        const birthYear = parseInt(parts[0], 10);
+        const birthMonth = parseInt(parts[1], 10) - 1; // JS months are 0-indexed
+        const birthDay = parseInt(parts[2], 10);
+        if (isNaN(birthYear) || isNaN(birthMonth) || isNaN(birthDay)) return null;
+
+        const today = new Date();
+        let age = today.getFullYear() - birthYear;
+        const monthDiff = today.getMonth() - birthMonth;
+        if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birthDay)) {
+            age--;
+        }
+        return Math.max(0, age); // Ensure non-negative
+    },
+
+    /**
+     * Get current state
+     */
+    getState: function () {
+        try {
+            const stored = localStorage.getItem(this.STORAGE_KEY);
+            if (stored) {
+                // Deep merge so nested defaults (e.g. spending.*) survive when
+                // stored data predates a key. A shallow spread would replace
+                // whole nested objects with undefined.
+                return this.normalizeState(JSON.parse(stored));
+            }
+        } catch (e) {
+            console.error('GlobalStateManager: Failed to load state:', e);
+        }
+        return this.clone(this.defaultState);
+    },
+
+    /**
+     * Set state (partial update)
+     */
+    setState: function (updates, broadcast) {
+        broadcast = broadcast !== false;
+        const currentState = this.getState();
+        const newState = this.normalizeState(this.deepMerge(currentState, updates));
+        if (newState.profileId === 'guest') newState.profileId = this.generateId();
+        return this.commitState(newState, broadcast);
+    },
+
+    // A client import/history selection is a replacement, never a partial merge.
+    replaceState: function (profile, broadcast, backup) {
+        const next = this.normalizeState(profile);
+        if (next.profileId === 'guest' || !profile.profileId) next.profileId = this.generateId();
+        return this.commitState(next, broadcast !== false, backup !== false);
+    },
+
+    commitState: function (newState, broadcast, backup) {
+        newState.lastUpdated = new Date().toISOString();
+
+        try {
+            const previous = localStorage.getItem(this.STORAGE_KEY);
+            if (backup !== false && previous !== null) localStorage.setItem(this.STORAGE_KEY + '_recovery', previous);
+            localStorage.setItem(this.STORAGE_KEY, JSON.stringify(newState));
+        } catch (e) {
+            console.error('CRITICAL: Failed to save state:', e);
+            // Show prominent error banner immediately
+            if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+                // Remove any existing error banner
+                const existing = document.getElementById('storage-error-banner');
+                if (existing) existing.remove();
+
+                // Create prominent error banner
+                const banner = document.createElement('div');
+                banner.id = 'storage-error-banner';
+                banner.style.cssText = 'position:fixed;top:0;left:0;right:0;background:#dc2626;color:white;padding:12px 20px;z-index:99999;font-family:sans-serif;font-size:14px;display:flex;justify-content:space-between;align-items:center;box-shadow:0 4px 12px rgba(0,0,0,0.3);';
+                banner.innerHTML = `
+                    <span>⚠️ <strong>Cannot save data!</strong> Browser storage may be full. Export your work immediately to avoid data loss.</span>
+                    <button onclick="this.parentElement.remove()" style="background:white;color:#dc2626;border:none;padding:4px 12px;border-radius:4px;cursor:pointer;font-weight:bold;">Dismiss</button>
+                `;
+                document.body.prepend(banner);
+
+                // Also dispatch event for any listeners
+                const event = new CustomEvent('storageError', {
+                    detail: { message: 'Failed to save data. Storage may be full.', error: e }
+                });
+                window.dispatchEvent(event);
+            }
+            // No success result, listener notification or broadcast on failed persistence.
+            throw e;
+        }
+
+        if (broadcast) {
+            this.broadcastState(newState);
+        }
+
+        this.notifyListeners(this.clone(newState));
+        return this.clone(newState);
+    },
+
+    /**
+     * Deep merge objects with type validation
+     */
+    deepMerge: function (target, source) {
+        if (!source || typeof source !== 'object' || Array.isArray(source)) throw new TypeError('Expected an object');
+        const result = this.clone(target);
+        for (const key in source) {
+            if (!Object.prototype.hasOwnProperty.call(source, key)) continue;
+            if (['__proto__', 'constructor', 'prototype'].includes(key)) throw new TypeError('Unsupported property');
+            const sourceVal = source[key];
+            const targetVal = target[key];
+            if (sourceVal === undefined) continue;
+            if (Array.isArray(targetVal) && !Array.isArray(sourceVal)) throw new TypeError(key + ' must be an array');
+            if (targetVal && typeof targetVal === 'object' && !Array.isArray(targetVal) &&
+                (!sourceVal || typeof sourceVal !== 'object' || Array.isArray(sourceVal))) throw new TypeError(key + ' must be an object');
+            if (sourceVal && typeof sourceVal === 'object' && !Array.isArray(sourceVal)) {
+                result[key] = this.deepMerge(targetVal && typeof targetVal === 'object' ? targetVal : {}, sourceVal);
+            } else {
+                result[key] = this.clone(sourceVal);
+            }
+        }
+        return result;
+    },
+
+    clone: function (value) {
+        if (typeof value === 'number' && !Number.isFinite(value)) throw new TypeError('Numbers must be finite');
+        if (Array.isArray(value)) return value.map(v => this.clone(v));
+        if (value && typeof value === 'object') {
+            const result = {};
+            for (const key of Object.keys(value)) {
+                if (['__proto__', 'constructor', 'prototype'].includes(key)) throw new TypeError('Unsupported property');
+                if (value[key] !== undefined) result[key] = this.clone(value[key]);
+            }
+            return result;
+        }
+        return value;
+    },
+
+    validDate: function (value) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value))) return false;
+        const [y, m, d] = value.split('-').map(Number);
+        const date = new Date(Date.UTC(y, m - 1, d));
+        return y >= 1900 && y <= 2200 && date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
+    },
+
+    normalizeState: function (source) {
+        if (!source || typeof source !== 'object' || Array.isArray(source)) throw new TypeError('Invalid profile');
+        if (source.schemaVersion !== undefined && (!Number.isInteger(source.schemaVersion) || source.schemaVersion < 1 || source.schemaVersion > 3)) throw new TypeError('Unsupported profile version');
+        const state = this.deepMerge(this.defaultState, source);
+        const numeric = (obj, key, minimum) => {
+            const value = obj[key];
+            if (value === undefined) return;
+            const number = typeof value === 'number' ? value : typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value) : NaN;
+            if (!Number.isFinite(number) || (minimum !== undefined && number < minimum)) throw new TypeError('Invalid numeric field: ' + key);
+            obj[key] = number;
+        };
+        for (const key of ['client1', 'client2']) {
+            const person = state[key];
+            if (typeof person.name !== 'string') throw new TypeError('Client name must be text');
+            if (person.dob !== null && person.dob !== '' && !this.validDate(person.dob)) throw new TypeError('Invalid date of birth');
+            for (const field of ['age', 'retirementAge', 'lifeExpectancy']) { numeric(person, field, 0); if (person[field] > 130) throw new TypeError('Age exceeds 130'); }
+            if (person.dob) person.age = this.calculateAge(person.dob);
+        }
+        if (typeof state.client2.enabled !== 'boolean') throw new TypeError('Spouse enabled must be true or false');
+        if (!['single', 'mfj', 'mfs', 'hoh', 'widow'].includes(state.filingStatus)) throw new TypeError('Unsupported filing status');
+        if (typeof state.state !== 'string' || !/^[A-Z]{2}$/.test(state.state)) throw new TypeError('State must be a two-letter code');
+        for (const [list, field] of [['incomeSources', 'amount'], ['assets', 'balance'], ['liabilities', 'balance']]) {
+            state[list].forEach(item => {
+                if (!item || typeof item !== 'object' || Array.isArray(item)) throw new TypeError('Invalid ' + list + ' record');
+                numeric(item, field);
+            });
+        }
+        for (const key of Object.keys(state.portfolio)) numeric(state.portfolio, key, 0);
+        for (const key of Object.keys(state.spending)) numeric(state.spending, key, 0);
+        for (const key of Object.keys(state.socialSecurity)) numeric(state.socialSecurity, key, 0);
+        if (typeof state.profileId !== 'string') throw new TypeError('Invalid profile identity');
+        state.schemaVersion = 3;
+        return state;
+    },
+
+    /**
+     * Broadcast state to parent/child frames (same-origin only for security)
+     */
+    broadcastState: function (state) {
+        state = state || this.getState();
+        const message = { type: 'STATE_UPDATE', payload: state };
+        const targetOrigin = window.location.origin;
+
+        // To parent (same origin only)
+        if (window.parent !== window) {
+            try {
+                window.parent.postMessage(message, targetOrigin);
+            } catch (e) { /* Cross-origin parent, skip */ }
+        }
+
+        // To all iframes (same origin only)
+        const iframes = document.querySelectorAll('iframe');
+        iframes.forEach(iframe => {
+            try {
+                iframe.contentWindow.postMessage(message, targetOrigin);
+            } catch (e) { /* Cross-origin iframe, skip */ }
+        });
+    },
+
+    /**
+     * Request state from parent (same-origin only)
+     */
+    requestState: function () {
+        if (window.parent !== window) {
+            try {
+                window.parent.postMessage({ type: 'STATE_REQUEST' }, window.location.origin);
+            } catch (e) { /* Cross-origin parent, skip */ }
+        }
+    },
+
+    /**
+     * Subscribe to state changes
+     */
+    subscribe: function (callback) {
+        this.listeners.push(callback);
+        return () => {
+            this.listeners = this.listeners.filter(l => l !== callback);
+        };
+    },
+
+    /**
+     * Notify all listeners
+     */
+    notifyListeners: function (state) {
+        this.listeners.forEach(callback => {
+            try {
+                callback(state);
+            } catch (e) {
+                console.warn('Listener error:', e);
+            }
+        });
+    },
+
+    /**
+     * Get client profile (alias for getState for backwards compatibility)
+     */
+    getProfile: function () {
+        return this.getState();
+    },
+
+    /**
+     * Save client profile (alias for setState for backwards compatibility)
+     */
+    saveProfile: function (profile) {
+        return this.setState(profile);
+    },
+
+    /**
+     * Clear all data
+     */
+    clearAll: function () {
+        // Persist the cleared profile first; preserve prior/legacy data for recovery.
+        return this.replaceState(this.clone(this.defaultState));
+    },
+
+    /**
+     * Get current year for calculations
+     */
+    getCurrentYear: function () {
+        return new Date().getFullYear();
+    },
+
+    /**
+     * Get birth year from DOB
+     */
+    getBirthYear: function (clientNum) {
+        const state = this.getState();
+        const client = clientNum === 2 ? state.client2 : state.client1;
+        if (client?.dob) {
+            // Parse the year directly from the date string to avoid the UTC
+            // timezone bug: new Date('1960-01-01').getFullYear() returns 1959
+            // in timezones west of UTC, which shifts ages/RMD years by one.
+            if (this.validDate(client.dob)) return Number(client.dob.slice(0, 4));
+        }
+        // Fallback: calculate from age
+        if (client?.age) {
+            return this.getCurrentYear() - client.age;
+        }
+        return null;
+    },
+
+    /**
+     * Hydrate form fields from state
+     */
+    hydrateForm: function (fieldMap) {
+        const state = this.getState();
+        for (const [fieldId, statePath] of Object.entries(fieldMap)) {
+            const element = document.getElementById(fieldId);
+            if (!element) continue;
+
+            const value = this.getNestedValue(state, statePath);
+            if (value !== undefined && value !== null) {
+                if (element.type === 'checkbox') {
+                    element.checked = !!value;
+                } else {
+                    element.value = value;
+                }
+            }
+        }
+    },
+
+    /**
+     * Get nested value from object path
+     */
+    getNestedValue: function (obj, path) {
+        return path.split('.').reduce((current, key) => {
+            return current && current[key] !== undefined ? current[key] : undefined;
+        }, obj);
+    },
+
+    /**
+     * Watch form fields and update state
+     */
+    watchForm: function (fieldMap) {
+        for (const [fieldId, statePath] of Object.entries(fieldMap)) {
+            const element = document.getElementById(fieldId);
+            if (!element) continue;
+
+            element.addEventListener('change', () => {
+                let value;
+                if (element.type === 'checkbox') {
+                    value = element.checked;
+                } else if (element.type === 'number') {
+                    // Guard against NaN (empty/invalid input) leaking into state,
+                    // where JSON.stringify would silently convert it to null
+                    const parsed = parseFloat(element.value);
+                    value = isNaN(parsed) ? 0 : parsed;
+                } else {
+                    value = element.value;
+                }
+
+                const update = {};
+                const keys = statePath.split('.');
+                let current = update;
+                for (let i = 0; i < keys.length - 1; i++) {
+                    current[keys[i]] = {};
+                    current = current[keys[i]];
+                }
+                current[keys[keys.length - 1]] = value;
+
+                this.setState(update);
+            });
+        }
+    },
+
+    /**
+     * Compute portfolio totals from assets array
+     */
+    getPortfolioTotals: function () {
+        const state = this.getState();
+        const assets = state.assets || [];
+        const totals = { preTax: 0, roth: 0, taxable: 0, cash: 0, hsa: 0, education: 0, property: 0, other: 0, total: 0 };
+
+        assets.forEach(asset => {
+            const typeDef = this.ASSET_TYPES[asset.type];
+            if (!typeDef) return;
+            const balance = parseFloat(asset.balance) || 0;
+
+            if (typeDef.taxType === 'hsa') totals.hsa += balance;
+            else if (typeDef.taxType === 'taxFree') totals.education += balance;
+            else if (typeDef.category === 'cash') totals.cash += balance;
+            else if (typeDef.taxType === 'preTax') totals.preTax += balance;
+            else if (typeDef.taxType === 'roth') totals.roth += balance;
+            else if (typeDef.taxType === 'taxable') totals.taxable += balance;
+            else if (typeDef.taxType === 'property') totals.property += balance;
+            else totals.other += balance;
+
+            totals.total += balance;
+        });
+
+        return totals;
+    },
+
+    /**
+     * Compute total annual income from sources
+     */
+    getTotalIncome: function () {
+        const state = this.getState();
+        const sources = state.incomeSources || [];
+        let total = 0;
+
+        sources.forEach(source => {
+            total += parseFloat(source.amount) || 0;
+        });
+
+        return total;
+    },
+
+    /**
+     * Compute total liabilities
+     */
+    getTotalLiabilities: function () {
+        const state = this.getState();
+        const liabilities = state.liabilities || [];
+        let total = 0;
+
+        liabilities.forEach(liability => {
+            total += parseFloat(liability.balance) || 0;
+        });
+
+        return total;
+    },
+
+    /**
+     * Compute net worth (assets - liabilities)
+     */
+    getNetWorth: function () {
+        return this.getPortfolioTotals().total - this.getTotalLiabilities();
+    },
+
+    /**
+     * Get client names for personalized labels
+     * Falls back to "Client 1/2" if names not set
+     */
+    getClientNames: function () {
+        const state = this.getState();
+        const name1 = state.client1?.name || '';
+        const name2 = state.client2?.name || '';
+        return {
+            client1: name1 || 'Client 1',
+            client2: name2 || 'Client 2',
+            joint: (name1 && name2) ? `${name1} & ${name2}` : 'Joint',
+            // Short versions for compact displays
+            c1Short: name1 || 'C1',
+            c2Short: name2 || 'C2'
+        };
+    },
+
+    /**
+     * Generate unique ID for list items (cryptographically strong)
+     */
+    generateId: function () {
+        // Use crypto.randomUUID if available (modern browsers)
+        if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+            return crypto.randomUUID();
+        }
+        // Fallback: timestamp + strong random component
+        const timestamp = Date.now().toString(36);
+        const randomPart = (typeof crypto !== 'undefined' && crypto.getRandomValues)
+            ? Array.from(crypto.getRandomValues(new Uint8Array(8)))
+                .map(b => b.toString(16).padStart(2, '0')).join('')
+            : Math.random().toString(36).substr(2, 16);
+        return `${timestamp}-${randomPart}`;
+    }
+};
+
+// NOTE: Do NOT auto-initialize here. init() attaches global event listeners,
+// and the host page (index.html) calls init() exactly once. Calling it here as
+// well would double-register the 'message' and 'storage' handlers, causing
+// every state event to fire twice.
+
+// Make available globally
+if (typeof window !== 'undefined') {
+    window.GlobalStateManager = GlobalStateManager;
+}
+
+</script>
+<style>
+:root{--navy:#00205B;--gold:#D4AF37;--green:#2E5941;--bg:#F9F9F7;--ink:#1c2230;--muted:#5b6474;--line:#d9dce3;--red:#b42318}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"DM Sans","Segoe UI",system-ui,sans-serif;font-size:14px}
+header{background:var(--navy);color:#fff;padding:20px 24px;border-bottom:3px solid var(--gold)}
+header h1{margin:0;font-family:"DM Serif Display",Georgia,serif;font-weight:400;font-size:26px}
+header p{margin:4px 0 0;color:#dfe4ee;font-size:13px}
+main{max-width:1100px;margin:0 auto;padding:20px 16px 60px;display:flex;flex-direction:column;gap:18px}
+section{background:#fff;border:1px solid var(--line);border-radius:10px;padding:18px}
+h2{margin:0 0 12px;font-size:16px;color:var(--navy)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;color:var(--muted)}
+input,select{font:inherit;color:var(--ink);padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;min-height:38px}
+input:focus,select:focus{outline:2px solid var(--gold);outline-offset:1px}
+.num{font-family:"JetBrains Mono",Consolas,monospace;text-align:right}
+table{width:100%;border-collapse:collapse}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);text-align:left;padding:6px 6px;border-bottom:1px solid var(--line)}
+td{padding:6px;vertical-align:middle}
+td input,td select{width:100%}
+.tablewrap{overflow-x:auto}
+button{font:inherit;cursor:pointer;border-radius:6px;padding:8px 14px;min-height:38px;border:1px solid var(--navy);background:#fff;color:var(--navy);font-weight:600}
+button.primary{background:var(--navy);color:#fff}
+button.primary:hover{background:#003380}
+button.remove{border-color:transparent;color:var(--red);padding:6px 10px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.status{font-size:13px;font-weight:600}
+.status.ok{color:var(--green)}.status.err{color:var(--red)}
+.hint{font-size:12px;color:var(--muted);margin:8px 0 0}
+.spouse-off .spouse-only{opacity:.45}
+</style>
+</head>
+<body>
+<header>
+<h1>Client Profile</h1>
+<p>One profile shared by every planning tool on this dashboard. Saved in this browser only.</p>
+</header>
+<main id="app">
+<section>
+<h2>Household</h2>
+<div class="grid">
+<label>Filing status<select id="filingStatus"><option value="single">Single</option><option value="mfj">Married filing jointly</option><option value="mfs">Married filing separately</option><option value="hoh">Head of household</option><option value="widow">Qualifying surviving spouse</option></select></label>
+<label>State of residence<select id="state"></select></label>
+<label style="flex-direction:row;align-items:center;gap:8px;margin-top:22px"><input type="checkbox" id="spouseEnabled" style="min-height:0"> Include spouse</label>
+</div>
+</section>
+<section id="people">
+<h2>People</h2>
+<div class="grid">
+<label>Client name<input id="c1name" autocomplete="off"></label>
+<label>Client date of birth<input id="c1dob" type="date"></label>
+<label>Client retirement age<input id="c1ret" class="num" type="number" min="0" max="130" step="1"></label>
+<label>Client planning age<input id="c1le" class="num" type="number" min="0" max="130" step="1"></label>
+<label>Client Social Security at FRA ($/mo)<input id="c1fra" class="num" type="number" min="0" step="1"></label>
+</div>
+<div class="grid spouse-only" style="margin-top:12px">
+<label>Spouse name<input id="c2name" autocomplete="off"></label>
+<label>Spouse date of birth<input id="c2dob" type="date"></label>
+<label>Spouse retirement age<input id="c2ret" class="num" type="number" min="0" max="130" step="1"></label>
+<label>Spouse planning age<input id="c2le" class="num" type="number" min="0" max="130" step="1"></label>
+<label>Spouse Social Security at FRA ($/mo)<input id="c2fra" class="num" type="number" min="0" step="1"></label>
+</div>
+</section>
+<section>
+<h2>Income sources (annual)</h2>
+<div class="tablewrap"><table><thead><tr><th>Description</th><th>Type</th><th>Owner</th><th style="text-align:right">Annual amount</th><th><span style="position:absolute;left:-9999px">Remove</span></th></tr></thead><tbody id="incomeRows"></tbody></table></div>
+<div class="bar" style="margin-top:10px"><button type="button" id="addIncome">Add income source</button></div>
+<p class="hint">Enter gross annual amounts. Dividends here transfer to the Tax Calculator as needing classification (qualified vs. ordinary); review them there.</p>
+</section>
+<section>
+<h2>Accounts and assets</h2>
+<div class="tablewrap"><table><thead><tr><th>Description</th><th>Account type</th><th>Owner</th><th style="text-align:right">Balance</th><th><span style="position:absolute;left:-9999px">Remove</span></th></tr></thead><tbody id="assetRows"></tbody></table></div>
+<div class="bar" style="margin-top:10px"><button type="button" id="addAsset">Add account</button></div>
+</section>
+<section>
+<h2>Liabilities</h2>
+<div class="tablewrap"><table><thead><tr><th>Description</th><th>Owner</th><th style="text-align:right">Balance</th><th><span style="position:absolute;left:-9999px">Remove</span></th></tr></thead><tbody id="liabRows"></tbody></table></div>
+<div class="bar" style="margin-top:10px"><button type="button" id="addLiab">Add liability</button></div>
+</section>
+<div class="bar">
+<button type="button" class="primary" id="save">Save profile</button>
+<button type="button" id="exportJson">Export profile (JSON)</button>
+<span class="status" id="status" role="status" aria-live="polite"></span>
+</div>
+</main>
+<script>
+'use strict';
+// Client profile editor (Opus review 2026-10-11, P3-004): the hub's "Create/Manage Profile"
+// buttons previously called an unmapped route. Plain JavaScript, no external libraries.
+(function(){
+const M=GlobalStateManager, $=id=>document.getElementById(id);
+const STATES=['AL','AK','AZ','AR','CA','CO','CT','DE','DC','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY'];
+const OWNERS=[['client1','Client'],['client2','Spouse'],['joint','Joint']];
+let draft;
+function opt(sel,pairs,val){sel.textContent='';pairs.forEach(([v,t])=>{const o=document.createElement('option');o.value=v;o.textContent=t;if(v===val)o.selected=true;sel.appendChild(o);});}
+function cell(child){const td=document.createElement('td');td.appendChild(child);return td;}
+function input(val,onChange,cls,type){const i=document.createElement('input');if(type)i.type=type;if(cls)i.className=cls;i.value=val??'';i.addEventListener('input',()=>onChange(i.value));return i;}
+function select(pairs,val,onChange){const s=document.createElement('select');opt(s,pairs,val);s.addEventListener('change',()=>onChange(s.value));return s;}
+function money(val,onChange){const i=input(val,v=>onChange(v),'num','number');i.step='0.01';return i;}
+function removeBtn(label,fn){const b=document.createElement('button');b.type='button';b.className='remove';b.textContent='Remove';b.setAttribute('aria-label','Remove '+label);b.addEventListener('click',fn);return b;}
+function renderList(listKey,tbodyId,typePairs,amountKey){
+  const tb=$(tbodyId);tb.textContent='';
+  draft[listKey].forEach((item,idx)=>{
+    const tr=document.createElement('tr');
+    tr.appendChild(cell(input(item.name,v=>{item.name=v;})));
+    if(typePairs)tr.appendChild(cell(select(typePairs,item.type,v=>{item.type=v;})));
+    tr.appendChild(cell(select(OWNERS,item.owner||'client1',v=>{item.owner=v;})));
+    tr.appendChild(cell(money(item[amountKey],v=>{item[amountKey]=v;})));
+    tr.appendChild(cell(removeBtn(item.name||'row',()=>{draft[listKey].splice(idx,1);renderAll();})));
+    tb.appendChild(tr);
+  });
+}
+const incomePairs=Object.entries(M.INCOME_TYPES).map(([k,v])=>[k,v.name]);
+const assetPairs=Object.entries(M.ASSET_TYPES).map(([k,v])=>[k,v.name]);
+function renderAll(){
+  renderList('incomeSources','incomeRows',incomePairs,'amount');
+  renderList('assets','assetRows',assetPairs,'balance');
+  renderList('liabilities','liabRows',null,'balance');
+  document.getElementById('people').classList.toggle('spouse-off',!$('spouseEnabled').checked);
+}
+function load(){
+  draft=M.getState();
+  opt($('state'),STATES.map(s=>[s,s]),draft.state);
+  $('filingStatus').value=draft.filingStatus;
+  $('spouseEnabled').checked=!!draft.client2.enabled;
+  [['c1','client1'],['c2','client2']].forEach(([p,k])=>{
+    $(p+'name').value=draft[k].name||'';$(p+'dob').value=draft[k].dob||'';
+    $(p+'ret').value=draft[k].retirementAge??'';$(p+'le').value=draft[k].lifeExpectancy??'';
+  });
+  $('c1fra').value=draft.socialSecurity.client1FRA||'';$('c2fra').value=draft.socialSecurity.client2FRA||'';
+  renderAll();
+}
+function numberOrThrow(v,label,{min=0,max=Infinity,allowBlank=true}={}){
+  if(String(v).trim()===''){if(allowBlank)return null;throw new Error(label+' is required.');}
+  const n=Number(v);if(!Number.isFinite(n)||n<min||n>max)throw new Error(label+' must be a number'+(max<Infinity?` from ${min} to ${max}`:` of at least ${min}`)+'.');
+  return n;
+}
+function collect(){
+  const out={filingStatus:$('filingStatus').value,state:$('state').value,client1:{},client2:{enabled:$('spouseEnabled').checked},socialSecurity:{}};
+  [['c1','client1','Client'],['c2','client2','Spouse']].forEach(([p,k,l])=>{
+    out[k].name=$(p+'name').value.trim();
+    const dob=$(p+'dob').value;out[k].dob=dob||null;
+    const r=numberOrThrow($(p+'ret').value,l+' retirement age',{max:130});if(r!==null)out[k].retirementAge=r;
+    const e=numberOrThrow($(p+'le').value,l+' planning age',{max:130});if(e!==null)out[k].lifeExpectancy=e;
+  });
+  out.socialSecurity.client1FRA=numberOrThrow($('c1fra').value,'Client Social Security')??0;
+  out.socialSecurity.client2FRA=numberOrThrow($('c2fra').value,'Spouse Social Security')??0;
+  const list=(key,amountKey,label)=>draft[key].map((it,i)=>{const amt=numberOrThrow(it[amountKey],`${label} row ${i+1} amount`,{min:key==='incomeSources'?-1e12:0,allowBlank:false});return {...it,name:String(it.name||'').trim(),[amountKey]:amt};});
+  out.incomeSources=list('incomeSources','amount','Income');
+  out.assets=list('assets','balance','Account');
+  out.liabilities=list('liabilities','balance','Liability');
+  return out;
+}
+function status(msg,ok){const s=$('status');s.textContent=msg;s.className='status '+(ok?'ok':'err');}
+$('addIncome').addEventListener('click',()=>{draft.incomeSources.push({id:Date.now(),name:'',type:'w2',owner:'client1',amount:''});renderAll();});
+$('addAsset').addEventListener('click',()=>{draft.assets.push({id:Date.now(),name:'',type:'trad_ira',owner:'client1',balance:''});renderAll();});
+$('addLiab').addEventListener('click',()=>{draft.liabilities.push({id:Date.now(),name:'',owner:'joint',balance:''});renderAll();});
+$('spouseEnabled').addEventListener('change',renderAll);
+$('save').addEventListener('click',()=>{
+  try{const saved=M.setState(collect());draft=saved;status('Saved. Every tool will use this profile.',true);}
+  catch(e){status('Not saved: '+e.message,false);}
+});
+$('exportJson').addEventListener('click',()=>{
+  const st=M.getState();const blob=new Blob([JSON.stringify(st,null,2)],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+  a.download=(st.client1.name||'client').replace(/[^A-Za-z0-9_-]+/g,'-')+'-profile.json';
+  document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+});
+if(typeof M.init==='function'){try{M.init();}catch(e){}}
+load();
+})();
+</script>
+</body>
+</html>
