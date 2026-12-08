@@ -4392,15 +4392,6 @@ if (typeof window !== 'undefined') {
                 const ticker = cols[0]?.trim().toUpperCase();
                 if (!ticker) continue;
 
-                // Check for duplicate tickers
-                if (seenTickers.has(ticker)) {
-                    parsingWarnings.push(`Duplicate ticker "${ticker}" found — using last occurrence only`);
-                    // Remove the previous entry
-                    const existingIdx = portfolio.findIndex(p => p.ticker === ticker);
-                    if (existingIdx >= 0) portfolio.splice(existingIdx, 1);
-                }
-                seenTickers.add(ticker);
-
                 const marketValue = parseNumber(cols[2], `${ticker} market value`);
 
                 // Filter out zero or negative market value positions
@@ -4408,6 +4399,26 @@ if (typeof window !== 'undefined') {
                     parsingWarnings.push(`Skipped ${ticker}: market value parsed as ${formatCurrency(marketValue)} (zero or negative)`);
                     continue;
                 }
+
+                // Fable review 2026-11-09 (B3): a ticker on more than one row (tax lots, or the
+                // same fund in several accounts) is ADDED together. Keeping only the last row
+                // understated the portfolio, the trades and the gains.
+                if (seenTickers.has(ticker)) {
+                    const existing = portfolio.find(p => p.ticker === ticker);
+                    if (existing) {
+                        existing.percent += parsePercent(cols[1], `${ticker} percent`);
+                        existing.marketValue += marketValue;
+                        existing.quantity += parseNumber(cols[3] || 0, `${ticker} quantity`);
+                        existing.ltGain += parseNumber(cols[4] || 0, `${ticker} LT gain`);
+                        existing.stGain += parseNumber(cols[5] || 0, `${ticker} ST gain`);
+                        existing.rowCount = (existing.rowCount || 1) + 1;
+                        const prior = parsingWarnings.findIndex(w => w.startsWith(`"${ticker}" appears on `));
+                        if (prior >= 0) parsingWarnings.splice(prior, 1);
+                        parsingWarnings.push(`"${ticker}" appears on ${existing.rowCount} rows — combined into one position of ${formatCurrency(existing.marketValue)}. If one of those rows is a subtotal, remove it and run again.`);
+                        continue;
+                    }
+                }
+                seenTickers.add(ticker);
 
                 // Asset class: look up the saved library, then run the raw stored
                 // value back through the resolver. Older library entries hold raw
@@ -4992,13 +5003,13 @@ if (typeof window !== 'undefined') {
                 </div>
                 <div class="col-6 col-md-4 col-lg-3 mb-3">
                     <div class="stat-card highlighted">
-                        <div class="stat-label">Est. LT Gain (Taxable)</div>
+                        <div class="stat-label" title="Estimate: each position's unrealized gain multiplied by the share of the position sold. Actual gain depends on which tax lots are sold.">Est. LT Gain (Taxable)</div>
                         <div class="stat-value ${ltGain >= 0 ? 'text-negative' : 'text-positive'}">${formatCurrency(ltGain)}</div>
                     </div>
                 </div>
                 <div class="col-6 col-md-4 col-lg-3 mb-3">
                     <div class="stat-card highlighted">
-                        <div class="stat-label">Est. ST Gain (Taxable)</div>
+                        <div class="stat-label" title="Estimate: each position's unrealized gain multiplied by the share of the position sold. Actual gain depends on which tax lots are sold.">Est. ST Gain (Taxable)</div>
                         <div class="stat-value ${stGain >= 0 ? 'text-negative' : 'text-positive'}">${formatCurrency(stGain)}</div>
                     </div>
                 </div>

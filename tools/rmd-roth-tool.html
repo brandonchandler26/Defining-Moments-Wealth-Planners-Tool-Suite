@@ -3966,6 +3966,35 @@ const generateStructuredMarketReturns = (targetYears, seed) => {
   }
   return returns.slice(0, targetYears);
 };
+// Fable review 2026-11-09 (A4): the cycle model has its own built-in long-run return
+// (about 7% compound over 30 years), which ignored the Rate of Return input. The shape
+// of each simulated path is kept (bull runs, corrections, crashes, ~15% volatility) but
+// every year is rescaled so the MEDIAN compound return over the projection horizon
+// equals the entered rate. Fixed-rate and Monte Carlo modes now share one assumption.
+const _mcCenterCache = {};
+const getModelMedianCompoundReturn = years => {
+  if (_mcCenterCache[years] !== undefined) return _mcCenterCache[years];
+  const savedRandom = seededRandom; // calibrate on a private stream; leave the run's seed untouched
+  seededRandom = mulberry32(20261109);
+  const cagrs = [];
+  for (let i = 0; i < 3000; i++) {
+    const seq = generateStructuredMarketReturns(years);
+    let logSum = 0;
+    for (const r of seq) logSum += Math.log(Math.max(0.01, 1 + r / 100));
+    cagrs.push(Math.exp(logSum / Math.max(1, seq.length)) - 1);
+  }
+  seededRandom = savedRandom;
+  cagrs.sort((a, b) => a - b);
+  return _mcCenterCache[years] = cagrs[Math.floor(cagrs.length / 2)];
+};
+const generateCenteredMarketReturns = (targetYears, targetRatePct) => {
+  const target = parseFloat(targetRatePct);
+  const modelMedian = getModelMedianCompoundReturn(targetYears);
+  const raw = generateStructuredMarketReturns(targetYears);
+  if (isNaN(target) || !isFinite(target)) return raw;
+  const factor = (1 + target / 100) / (1 + modelMedian);
+  return raw.map(r => ((1 + r / 100) * factor - 1) * 100);
+};
 const calculateProjection = (birthYear, currentBalance, returnSequence, standardPreRMD, preRMDOverrides, standardRothConv, rothConvOverrides, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD = false, spouseBirthYear = null, isSpouseSoleBeneficiary = false, additionalWithdrawal = 0, taxPaymentSource = 'outside', postRMDRothConv = 0, postRMDConvYears = 0, postRMDConvOverrides = {}, conversionTiming = 'end') => {
   // Validate inputs - fail early if data is corrupt
   const safeNum = (x, fallback = 0) => {
@@ -5258,7 +5287,7 @@ const App = () => {
   const yearsUntilRMD2 = rmdStartAge2 - currentAge2;
 
   // P3-015/034: results belong to the exact saved assumptions and engine version.
-  const rothEngineVersion = '2026-10-17.mc-tax-fields'; // invalidate saved simulations missing restored tax totals
+  const rothEngineVersion = '2026-11-09.mc-centered-samepath'; // invalidate saved simulations missing restored tax totals
   const constantsVersion = typeof FinancialConstants !== 'undefined' ? FinancialConstants.meta?.constantsVersion || 'legacy' : 'unavailable';
   const inputSignature = JSON.stringify([constantsVersion, birthYear, birthYear2, clientType, client1SpouseIsBeneficiary, client2SpouseIsBeneficiary, currentAge, currentBalance, currentBalance2, totalTraditionalBalance, standardPreRMD, standardPreRMD2, preRMDOverrides, preRMDOverrides2, standardRothConv, standardRothConv2, rothConvOverrides, rothConvOverrides2, rmdStartAge, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, additionalWithdrawal, additionalWithdrawal2, conversionTaxSource, conversionTiming, enablePostRMDConv, postRMDRothConv, postRMDConvYears, postRMDConvMode, postRMDConvOverrides, enablePostRMDConv2, postRMDRothConv2, postRMDConvYears2, postRMDConvMode2, postRMDConvOverrides2, rateOfReturn, rmdSpendMode, rmdSpendAmount, taxableGrowthDrag]);
   const monteCarloStats = storedMonteCarloStats?.engineVersion === rothEngineVersion && storedMonteCarloStats?.inputSignature === inputSignature ? storedMonteCarloStats : null;
@@ -5273,14 +5302,14 @@ const App = () => {
       baselineResults = [],
       yearsToProject = Math.max(1, endAge - (isJoint ? Math.min(currentAge, currentAge2) : currentAge) + 5);
     for (let i = 0; i < iterations; i++) {
-      const sequence = generateStructuredMarketReturns(yearsToProject);
+      const sequence = generateCenteredMarketReturns(yearsToProject, rateOfReturn);
       if (isJoint) {
         const c1UseJoint = client1SpouseIsBeneficiary && birthYear2 - birthYear > 10;
         const c2UseJoint = client2SpouseIsBeneficiary && birthYear - birthYear2 > 10;
         const run1 = calculateProjection(birthYear, currentBalance, sequence, standardPreRMD, preRMDOverrides, standardRothConv, rothConvOverrides, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c1UseJoint ? birthYear2 : null, c1UseJoint, additionalWithdrawal, conversionTaxSource, enablePostRMDConv ? postRMDRothConv : 0, enablePostRMDConv ? postRMDConvYears : 0, postRMDConvMode === 'vary' ? postRMDConvOverrides : {}, conversionTiming);
         const run2 = calculateProjection(birthYear2, currentBalance2, sequence, standardPreRMD2, preRMDOverrides2, standardRothConv2, rothConvOverrides2, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c2UseJoint ? birthYear : null, c2UseJoint, additionalWithdrawal2, conversionTaxSource, enablePostRMDConv2 ? postRMDRothConv2 : 0, enablePostRMDConv2 ? postRMDConvYears2 : 0, postRMDConvMode2 === 'vary' ? postRMDConvOverrides2 : {}, conversionTiming);
-        const base1 = calculateProjection(birthYear, currentBalance, sequence, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, false, c1UseJoint ? birthYear2 : null, c1UseJoint, additionalWithdrawal, 'outside');
-        const base2 = calculateProjection(birthYear2, currentBalance2, sequence, standardPreRMD2, preRMDOverrides2, 0, {}, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, false, c2UseJoint ? birthYear : null, c2UseJoint, additionalWithdrawal2, 'outside');
+        const base1 = calculateProjection(birthYear, currentBalance, sequence, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c1UseJoint ? birthYear2 : null, c1UseJoint, additionalWithdrawal, 'outside');
+        const base2 = calculateProjection(birthYear2, currentBalance2, sequence, standardPreRMD2, preRMDOverrides2, 0, {}, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c2UseJoint ? birthYear : null, c2UseJoint, additionalWithdrawal2, 'outside');
         const comboFinalTrad = run1.finalTradBalance + run2.finalTradBalance;
         const comboFinalRoth = run1.finalRothBalance + run2.finalRothBalance;
         results.push({
@@ -5291,6 +5320,8 @@ const App = () => {
           totalTaxesPaid: run1.totalTaxesPaid + run2.totalTaxesPaid,
           data: run1.data,
           data2: run2.data,
+          baselineRMDTaken: base1.totalRMDTaken + base2.totalRMDTaken,
+          baselineTaxesPaid: base1.totalTaxesPaid + base2.totalTaxesPaid,
           sequence
         });
         baselineResults.push({
@@ -5300,7 +5331,7 @@ const App = () => {
         });
       } else {
         const strategyRun = calculateProjection(birthYear, totalTraditionalBalance, sequence, standardPreRMD, preRMDOverrides, standardRothConv, rothConvOverrides, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, null, false, additionalWithdrawal, conversionTaxSource, enablePostRMDConv ? postRMDRothConv : 0, enablePostRMDConv ? postRMDConvYears : 0, postRMDConvMode === 'vary' ? postRMDConvOverrides : {}, conversionTiming);
-        const baselineRun = calculateProjection(birthYear, totalTraditionalBalance, sequence, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, false, null, false, additionalWithdrawal, 'outside');
+        const baselineRun = calculateProjection(birthYear, totalTraditionalBalance, sequence, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, null, false, additionalWithdrawal, 'outside');
         results.push({
           finalTotalBalance: strategyRun.finalTradBalance + strategyRun.finalRothBalance,
           finalTradBalance: strategyRun.finalTradBalance,
@@ -5308,6 +5339,8 @@ const App = () => {
           totalRMDTaken: strategyRun.totalRMDTaken,
           totalTaxesPaid: strategyRun.totalTaxesPaid,
           data: strategyRun.data,
+          baselineRMDTaken: baselineRun.totalRMDTaken,
+          baselineTaxesPaid: baselineRun.totalTaxesPaid,
           sequence
         });
         baselineResults.push({
@@ -5321,8 +5354,7 @@ const App = () => {
     baselineResults.sort((a, b) => a.finalTotalBalance - b.finalTotalBalance);
     const p10 = results[Math.floor(iterations * 0.1)],
       p50 = results[Math.floor(iterations * 0.5)],
-      p90 = results[Math.floor(iterations * 0.9)],
-      p50Baseline = baselineResults[Math.floor(iterations * 0.5)];
+      p90 = results[Math.floor(iterations * 0.9)];
     const startBal = isJoint ? currentBalance + currentBalance2 : totalTraditionalBalance;
     setMonteCarloStats({
       engineVersion: rothEngineVersion,
@@ -5331,12 +5363,14 @@ const App = () => {
       p10,
       p50,
       p90,
-      medianBaselineRMD: p50Baseline.totalRMDTaken,
+      // Fable review 2026-11-09 (A4): baseline figures come from the SAME market path as
+      // the median strategy run, so RMD reduction and tax savings compare like with like.
+      medianBaselineRMD: p50.baselineRMDTaken,
       medianStrategyRMD: p50.totalRMDTaken,
       // Household conversion total includes both spouses on the selected simulation path.
       medianTotalConverted: [...p50.data, ...(p50.data2 || [])].reduce((a, r) => a + (r.conversion || 0), 0),
       medianStrategyTaxes: p50.totalTaxesPaid,
-      medianBaselineTaxes: p50Baseline.totalTaxesPaid,
+      medianBaselineTaxes: p50.baselineTaxesPaid,
       // Per-run final balances (sorted ascending) for the outcome dot grid
       strategyFinals: results.map(r => r.finalTotalBalance),
       baselineFinals: baselineResults.map(r => r.finalTotalBalance),
@@ -5346,7 +5380,7 @@ const App = () => {
   }, [birthYear, birthYear2, clientType, client1SpouseIsBeneficiary, client2SpouseIsBeneficiary, currentAge, currentBalance, currentBalance2, totalTraditionalBalance, standardPreRMD, standardPreRMD2, preRMDOverrides, preRMDOverrides2, standardRothConv, standardRothConv2, rothConvOverrides, rothConvOverrides2, rmdStartAge, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, additionalWithdrawal, additionalWithdrawal2, conversionTaxSource, conversionTiming, enablePostRMDConv, postRMDRothConv, postRMDConvYears, postRMDConvMode, postRMDConvOverrides, enablePostRMDConv2, postRMDRothConv2, postRMDConvYears2, postRMDConvMode2, postRMDConvOverrides2, inputSignature]);
   const generateSinglePath = useCallback(mode => {
     const yearsToProject = Math.max(1, endAge - (clientType === 'joint' ? Math.min(currentAge, currentAge2) : currentAge) + 5);
-    const sequence = mode === 'fixed' ? Array(yearsToProject).fill(parseFloat(rateOfReturn)) : generateStructuredMarketReturns(yearsToProject);
+    const sequence = mode === 'fixed' ? Array(yearsToProject).fill(parseFloat(rateOfReturn)) : generateCenteredMarketReturns(yearsToProject, rateOfReturn);
     setSingleSequence(sequence);
     setReturnMode(mode === 'fixed' ? 'fixed' : 'simulated_single');
     setMonteCarloStats(null);
@@ -5386,8 +5420,8 @@ const App = () => {
       const mcIsJoint = clientType === 'joint' && !!monteCarloStats.p50.data2;
       const mcC1UseJoint = client1SpouseIsBeneficiary && birthYear2 - birthYear > 10;
       const mcC2UseJoint = client2SpouseIsBeneficiary && birthYear - birthYear2 > 10;
-      const mcBase1 = calculateProjection(birthYear, mcIsJoint ? currentBalance : totalTraditionalBalance, mcSeq, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, false, mcIsJoint && mcC1UseJoint ? birthYear2 : null, mcIsJoint && mcC1UseJoint, additionalWithdrawal, 'outside');
-      const mcBase2 = mcIsJoint ? calculateProjection(birthYear2, currentBalance2, mcSeq, standardPreRMD2, preRMDOverrides2, 0, {}, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, false, mcC2UseJoint ? birthYear : null, mcC2UseJoint, additionalWithdrawal2, 'outside') : null;
+      const mcBase1 = calculateProjection(birthYear, mcIsJoint ? currentBalance : totalTraditionalBalance, mcSeq, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, mcIsJoint && mcC1UseJoint ? birthYear2 : null, mcIsJoint && mcC1UseJoint, additionalWithdrawal, 'outside');
+      const mcBase2 = mcIsJoint ? calculateProjection(birthYear2, currentBalance2, mcSeq, standardPreRMD2, preRMDOverrides2, 0, {}, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, mcC2UseJoint ? birthYear : null, mcC2UseJoint, additionalWithdrawal2, 'outside') : null;
       return {
         displayData: monteCarloStats.p50.data,
         displayData2: monteCarloStats.p50.data2 || null,
@@ -5419,10 +5453,10 @@ const App = () => {
     if (clientType === 'joint') {
       const client1UseJoint = client1SpouseIsBeneficiary && birthYear2 - birthYear > 10;
       const run1 = calculateProjection(birthYear, currentBalance, sequenceToUse, standardPreRMD, preRMDOverrides, standardRothConv, rothConvOverrides, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, client1UseJoint ? birthYear2 : null, client1UseJoint, additionalWithdrawal, conversionTaxSource, enablePostRMDConv ? postRMDRothConv : 0, enablePostRMDConv ? postRMDConvYears : 0, postRMDConvMode === 'vary' ? postRMDConvOverrides : {}, conversionTiming);
-      const baseline1 = calculateProjection(birthYear, currentBalance, sequenceToUse, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, false, client1UseJoint ? birthYear2 : null, client1UseJoint, additionalWithdrawal, 'outside');
+      const baseline1 = calculateProjection(birthYear, currentBalance, sequenceToUse, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, client1UseJoint ? birthYear2 : null, client1UseJoint, additionalWithdrawal, 'outside');
       const client2UseJoint = client2SpouseIsBeneficiary && birthYear - birthYear2 > 10;
       const run2 = calculateProjection(birthYear2, currentBalance2, sequenceToUse, standardPreRMD2, preRMDOverrides2, standardRothConv2, rothConvOverrides2, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, client2UseJoint ? birthYear : null, client2UseJoint, additionalWithdrawal2, conversionTaxSource, enablePostRMDConv2 ? postRMDRothConv2 : 0, enablePostRMDConv2 ? postRMDConvYears2 : 0, postRMDConvMode2 === 'vary' ? postRMDConvOverrides2 : {}, conversionTiming);
-      const baseline2 = calculateProjection(birthYear2, currentBalance2, sequenceToUse, standardPreRMD2, preRMDOverrides2, 0, {}, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, false, client2UseJoint ? birthYear : null, client2UseJoint, additionalWithdrawal2, 'outside');
+      const baseline2 = calculateProjection(birthYear2, currentBalance2, sequenceToUse, standardPreRMD2, preRMDOverrides2, 0, {}, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, client2UseJoint ? birthYear : null, client2UseJoint, additionalWithdrawal2, 'outside');
 
       // End wealth: combine taxable accounts for both clients
       const ew1Strategy = calculateEndWealth(run1.data, ...ewParams);
@@ -5467,7 +5501,7 @@ const App = () => {
 
     // Single client mode
     const strategyRun = calculateProjection(birthYear, totalTraditionalBalance, sequenceToUse, standardPreRMD, preRMDOverrides, standardRothConv, rothConvOverrides, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, null, false, additionalWithdrawal, conversionTaxSource, enablePostRMDConv ? postRMDRothConv : 0, enablePostRMDConv ? postRMDConvYears : 0, postRMDConvMode === 'vary' ? postRMDConvOverrides : {}, conversionTiming);
-    const baselineRun = calculateProjection(birthYear, totalTraditionalBalance, sequenceToUse, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, false, null, false, additionalWithdrawal, 'outside');
+    const baselineRun = calculateProjection(birthYear, totalTraditionalBalance, sequenceToUse, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, null, false, additionalWithdrawal, 'outside');
     const ewStrategy = calculateEndWealth(strategyRun.data, ...ewParams);
     const ewBaseline = calculateEndWealth(baselineRun.data, ...ewParams);
     const strategyTotal = strategyRun.finalTradBalance + strategyRun.finalRothBalance + ewStrategy.finalTaxableBalance;
@@ -8351,7 +8385,7 @@ const App = () => {
     className: "text-[10px] text-gray-500"
   }, "Optimistic"))), /*#__PURE__*/React.createElement("p", {
     className: "text-[10px] text-gray-500 italic mt-2 leading-relaxed"
-  }, "Return sequences are generated from a structured cycle model calibrated to long-run historical patterns. The annual schedule and balance chart follow the single simulation whose ending balance is the median (the median-outcome path); its year-by-year values are not the median of every simulation in each year. Median and upside outcomes may exceed real-world probabilities. Use the 10th percentile (pessimistic) scenario for conservative planning."))))), !(returnMode === 'monte_carlo' && monteCarloStats) && /*#__PURE__*/React.createElement(Card, {
+  }, "Return sequences come from a structured cycle model (multi-year advances, corrections and historical-style crashes, roughly 15% annual volatility), rescaled so the median compound return equals the Rate of Return entered above. The do-nothing comparison figures are calculated on the same market path as the median strategy run. The annual schedule and balance chart follow the single simulation whose ending balance is the median (the median-outcome path); its year-by-year values are not the median of every simulation in each year. Use the 10th percentile (pessimistic) scenario for conservative planning."))))), !(returnMode === 'monte_carlo' && monteCarloStats) && /*#__PURE__*/React.createElement(Card, {
     className: "p-4"
   }, "Run Monte Carlo with the current assumptions in the setup area to view confidence results.")), /*#__PURE__*/React.createElement(RothReportPanel, {
     id: "outcomes",

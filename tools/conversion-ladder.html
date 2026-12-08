@@ -3037,7 +3037,7 @@ td.c,th.c{text-align:center}
         </div>
       </div>
       <div class="disclaimer">
-        <strong>Model:</strong> today's federal brackets and standard deduction held constant (nominal); state tax applied flat; conversions fill ordinary income to the selected bracket top each year until RMD age, then RMDs are taken per the Uniform Lifetime table. Unused standard deduction shelters conversions when other income is below it. Terminal values discount the remaining Traditional balance at the heir/future rate you set; RMDs (net of tax) are assumed spent each year, so they are not counted in either strategy's terminal value. With outside funding, conversion tax is paid from a side account that grows at the same rate. Conversions, RMDs and conversion-tax funding are modeled at the start of each year; year-end balances include one year of growth. Both funding choices lose the same growth on tax paid. Withheld tax is taken from the conversion before it reaches the Roth. Early-distribution penalties, tax drag on outside savings, and age-based additional deductions are not modeled. IRMAA flags count tiers above the tier your other income already reaches (two-year premium lag applies in real life). Educational estimate — not tax advice; coordinate conversions with your CPA.
+        <strong>Model:</strong> today's federal brackets and standard deduction held constant (nominal); state tax applied flat; conversions fill ordinary income to the selected bracket top each year until RMD age, then RMDs are taken per the Uniform Lifetime table. Unused standard deduction shelters conversions when other income is below it. Terminal values discount the remaining Traditional balance at the heir/future rate you set; RMDs (net of tax) are assumed saved in a side account that grows at the same rate with no tax drag, and that account is counted in each strategy's terminal value, so both strategies are compared on the same total dollars. With outside funding, conversion tax is paid from a side account that grows at the same rate. Conversions, RMDs and conversion-tax funding are modeled at the start of each year; year-end balances include one year of growth. Both funding choices lose the same growth on tax paid. Withheld tax is taken from the conversion before it reaches the Roth. Early-distribution penalties, tax drag on outside savings, and age-based additional deductions are not modeled. IRMAA flags count tiers above the tier your other income already reaches (two-year premium lag applies in real life). Educational estimate — not tax advice; coordinate conversions with your CPA.
       </div>
     </div>
 
@@ -3202,6 +3202,9 @@ function project(p,strategy,funding){
   const sd=FC.standardDeduction[p.fs]||FC.standardDeduction.mfj;
   const ceilingTop=bracketTopFor(p.ceiling,p.fs);
   let trad=p.balance, roth=0, sideCost=0; // sideCost: FV of taxes paid from outside money
+  // Fable review 2026-11-10: after-tax RMDs are saved in a side account at the same return in BOTH strategies.
+  // Dropping them ("assumed spent") erased the cash the do-nothing client actually received and overstated the ladder.
+  let rmdSide=0;
   let lifetimeTax=0, rows=[];
   const baseTier=irmaaTier(p.otherIncome,p.fs);
   for(let age=curAge;age<=p.endAge;age++){
@@ -3226,6 +3229,7 @@ function project(p,strategy,funding){
       if(funding==='withheld'){ roth+=conversion-(conversion>0?tax*(conversion/(ordinaryAdd||1)):0); }
       else { roth+=conversion; sideCost+=tax; }
     }
+    if(rmd>0)rmdSide+=rmd-tax*(rmd/(ordinaryAdd||1));
     const magi=p.otherIncome+ordinaryAdd;
     const tier=irmaaTier(magi,p.fs);
     // P2-167 / Astra 2026-10-12: all modeled flows occur at the start of the year.
@@ -3233,12 +3237,13 @@ function project(p,strategy,funding){
     // This is a projection convention, not a statement about statutory tax-payment dates.
     trad*=(1+p.growth); roth*=(1+p.growth);
     if(funding==='outside')sideCost*=(1+p.growth);
+    rmdSide*=(1+p.growth);
     rows.push({year,age,conversion,rmd,fed,state,tax,trad,roth,magi,irmaaJump:tier>baseTier?tier-baseTier:0,irmaaTier:tier,irmaaBaseTier:baseTier});
   }
   if(funding!=='outside')sideCost=0;
-  // Terminal after-tax wealth: Roth full value + Traditional discounted at heir rate − FV of outside taxes paid
-  const terminal=roth+trad*(1-p.heirRate)-sideCost;
-  return {rows,lifetimeTax,terminal,endTrad:trad,endRoth:roth,sideCost,rmdAge};
+  // Terminal after-tax wealth: Roth full value + Traditional discounted at heir rate + saved after-tax RMDs − FV of outside taxes paid
+  const terminal=roth+trad*(1-p.heirRate)+rmdSide-sideCost;
+  return {rows,lifetimeTax,terminal,endTrad:trad,endRoth:roth,sideCost,rmdSide,rmdAge};
 }
 
 function recalc(){
@@ -3257,7 +3262,7 @@ function render(p,ladder,nothing,ladderOut,ladderWh){
   $('verdict').innerHTML=delta>=0
     ?`The ladder retains <span class="hl">${fC(delta)}</span> more at age ${p.endAge}.`
     :`At these settings, doing nothing retains ${fC(-delta)} more at age ${p.endAge}.`;
-  $('verdictSub').textContent=`Ladder: convert ${fC(converted)} over ${ladder.rows.filter(r=>r.conversion>0).length} years (to the top of the ${Math.round(p.ceiling*100)}% bracket), RMDs begin at ${ladder.rmdAge}. Retained after-tax value: ${fC(ladder.terminal)} vs ${fC(nothing.terminal)} doing nothing; all net RMDs are assumed spent. Lifetime tax paid: ${fC(ladder.lifetimeTax)} vs ${fC(nothing.lifetimeTax)} — tax on modeled conversions and RMDs only.`;
+  $('verdictSub').textContent=`Ladder: convert ${fC(converted)} over ${ladder.rows.filter(r=>r.conversion>0).length} years (to the top of the ${Math.round(p.ceiling*100)}% bracket), RMDs begin at ${ladder.rmdAge}. Retained after-tax value: ${fC(ladder.terminal)} vs ${fC(nothing.terminal)} doing nothing; after-tax RMDs are counted as saved at the same return in both strategies (${fC(ladder.rmdSide)} vs ${fC(nothing.rmdSide)}). Lifetime tax paid: ${fC(ladder.lifetimeTax)} vs ${fC(nothing.lifetimeTax)} — tax on modeled conversions and RMDs only.`;
 
   // chart: stacked income bars until RMD age + first RMD years
   const rows=ladder.rows.slice(0,Math.min(ladder.rows.length,Math.max(12,(ladder.rmdAge-(p.nowYear-p.by))+5)));
@@ -3289,6 +3294,7 @@ function render(p,ladder,nothing,ladderOut,ladderWh){
     <div class="row"><span>retained after-tax value at ${p.endAge}${fundingTie?' · tie':''}</span></div>
     <div class="row"><span>Roth at end</span><span class="mono">${fC(c.r.endRoth)}</span></div>
     <div class="row"><span>Traditional left</span><span class="mono">${fC(c.r.endTrad)}</span></div>
+    <div class="row"><span>Saved after-tax RMDs</span><span class="mono">${fC(c.r.rmdSide)}</span></div>
     <div class="row"><span>Lifetime tax</span><span class="mono">${fC(c.r.lifetimeTax)}</span></div>
     <div style="font-size:11px;color:var(--tx3);margin-top:8px;font-style:italic">${c.note}</div></div>`).join('');
 
@@ -3327,8 +3333,8 @@ const SEM_STEPS=[
      return `<div style="text-align:center"><svg viewBox="0 0 ${W} ${H}" style="width:min(90%,900px)">${sv}<text x="40" y="${H-12}" font-size="12" fill="rgba(255,255,255,.6)">MAGI from two years earlier</text></svg>`
        +`<div class="irmaa-note" style="font-size:14px;color:rgba(255,255,255,.75);max-width:900px;margin:8px auto 0">2026 Medicare Part B income-related surcharge per enrolled person, added to the standard premium. Part D and plan premiums are not included. ${statusNote} Thresholds and premiums for future years may differ.</div></div>`;}},
   {tag:'Step 4 · The Payoff',title:'Compare what remains.',
-   lede:()=>{const s=window._sem;return `Same starting balance, return and horizon. All net RMDs are assumed spent, so spending can differ between strategies. This compares retained accounts after conversion-tax funding and a ${Math.round(s.p.heirRate*100)}% assumed tax on the remaining Traditional balance; it does not compare equal lifetime consumption.`;},
-   stage:()=>{const s=window._sem;const d=s.ladder.terminal-s.nothing.terminal;return `<div style="text-align:center"><div class="bignum">${fC(Math.abs(d))}</div><div style="font-size:20px;color:rgba(255,255,255,.8);margin-top:8px">${d>=0?'more retained with the ladder (net RMDs spent)':'in favor of standing pat at these settings'} · ${fC(s.ladder.terminal)} vs ${fC(s.nothing.terminal)} at age ${s.p.endAge}</div></div>`;}}
+   lede:()=>{const s=window._sem;return `Same starting balance, return and horizon. After-tax RMDs are saved at the same return in both strategies and counted, so the comparison is like for like. Values are after conversion-tax funding and a ${Math.round(s.p.heirRate*100)}% assumed tax on the remaining Traditional balance.`;},
+   stage:()=>{const s=window._sem;const d=s.ladder.terminal-s.nothing.terminal;return `<div style="text-align:center"><div class="bignum">${fC(Math.abs(d))}</div><div style="font-size:20px;color:rgba(255,255,255,.8);margin-top:8px">${d>=0?'more after-tax value with the ladder (after-tax RMDs saved in both)':'in favor of standing pat at these settings'} · ${fC(s.ladder.terminal)} vs ${fC(s.nothing.terminal)} at age ${s.p.endAge}</div></div>`;}}
 ];
 function openSeminar(){semStep=0;$('seminar').classList.add('active');renderSem();}
 function closeSeminar(){$('seminar').classList.remove('active');}

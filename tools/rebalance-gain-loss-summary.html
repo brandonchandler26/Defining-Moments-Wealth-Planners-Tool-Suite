@@ -109,6 +109,7 @@ td.cnt{color:var(--muted)}
 .flag{display:inline-block;font-size:11px;font-weight:600;border-radius:99px;padding:1px 8px;white-space:nowrap;background:#E4E8F1;color:var(--navy)}
 .flag.cross{background:var(--red);color:#fff}
 .flag.above{background:#F6E3C4;color:#6B4A07}
+.flag.maybe{background:#F6E3C4;color:#6B4A07}
 .flag.under{background:#DDEBE2;color:var(--green)}
 .flag.ytdonly{color:var(--muted)}
 tr.detail td{background:#F6F7FA;padding:8px 12px 14px}
@@ -329,7 +330,7 @@ var YTD_FIELDS = [
   {key:'total', label:'Total realized',      required:false}
 ];
 var TERM_LABEL = {lt:'Long-term', st:'Short-term', mixed:'Mixed', unk:'Unclassified'};
-var FLAG_LABEL = {cross:'Crosses limit', above:'Already above limit', under:'Drops below limit', nomatch:'Not in YTD report', ytdonly:'No proposed trades'};
+var FLAG_LABEL = {cross:'Crosses limit', maybe:'Could cross limit (mixed/unclassified)', above:'Already above limit', under:'Drops below limit', nomatch:'Not in YTD report', ytdonly:'No proposed trades'};
 var SAMPLE = [
  'Account ID\tAccount Name\tSecurity ID\tTax Term\tGain/Loss',
  '300-10001\tSample Family Joint TOD\tVTI\tLong Term\t4,812.37',
@@ -395,7 +396,8 @@ function parseNum(raw){
 }
 function isBlankAmount(raw){
   var s=String(raw==null?'':raw).trim();
-  return s==='' || /^[-−–—\s]+$/.test(s) || /^n\/?a$/i.test(s);
+  // Fable review 2026-11-10: Excel's Accounting format shows zero as "$ -"; treat it as zero instead of skipping the row.
+  return s==='' || /^[-−–—\s$]+$/.test(s) || /^n\/?a$/i.test(s);
 }
 function classifyTerm(raw){
   var s=String(raw==null?'':raw).trim().toLowerCase();
@@ -713,8 +715,10 @@ function computeTrade(){
     lastAcct=acct; if(name) lastName=name;
     var term=classifyTerm(termRaw), c=cents(v);
     if(term==='unk') unkLabels[termRaw||'(blank)']=true;
-    var a=byKey['k'+acct];
-    if(!a){ a=byKey['k'+acct]={acct:acct, name:name, lt:0, st:0, mixed:0, unk:0, total:0, n:0, order:list.length, trades:[]}; list.push(a); }
+    // Fable review 2026-11-09: group by the same normalized key used to match the YTD report,
+    // so "300-10001" and "30010001" are one account and its YTD figures are added only once.
+    var tk='k'+keyOf(acct), a=byKey[tk];
+    if(!a){ a=byKey[tk]={acct:acct, name:name, lt:0, st:0, mixed:0, unk:0, total:0, n:0, order:list.length, trades:[]}; list.push(a); }
     if(!a.name && name) a.name=name;
     a[term]+=c; a.total+=c; a.n++;
     a.trades.push({sec:sec, term:term, termRaw:termRaw, c:c});
@@ -776,13 +780,17 @@ function flagOf(r,y){
   if(after==null) return '';
   if(before==null) before=0;
   if(after>S.limit) return before>S.limit ? 'above' : 'cross';
-  return before>S.limit ? 'under' : '';
+  if(before>S.limit) return 'under';
+  // Fable review 2026-11-09: mixed and unclassified trade gains are not in the short- or
+  // long-term columns. If they could push this account over a short/long-term limit, say so.
+  var loose=S.limitOn==='tot' ? 0 : Math.max(0,(r.mixed||0)+(r.unk||0));
+  return loose>0 && after+loose>S.limit ? 'maybe' : '';
 }
 function buildRows(){
   var t=D.trade.result, y=D.ytd.result;
   S.rows=null; S.info=null;
   if(!t) return;
-  var info={comb:!!y, matched:0, unmatched:0, ytdOnly:0, cross:0, above:0, under:0, sumY:0, sumA:0}, used={};
+  var info={comb:!!y, matched:0, unmatched:0, ytdOnly:0, cross:0, maybe:0, above:0, under:0, sumY:0, sumA:0}, used={};
   var rows=t.accounts.map(function(a){
     var r={acct:a.acct, name:a.name, n:a.n, lt:a.lt, st:a.st, mixed:a.mixed, unk:a.unk, total:a.total, order:a.order, trades:a.trades,
            inTrade:true, hasMixed:a.trades.some(function(x){ return x.term==='mixed'; })};
@@ -848,8 +856,8 @@ function visible(){
       case 'stgain': return a.st>0;
       case 'ltgain': return a.lt>0;
       case 'mixed': return a.hasMixed;
-      case 'cross': return a.flag==='cross';
-      case 'above': return a.flag==='cross' || a.flag==='above';
+      case 'cross': return a.flag==='cross' || a.flag==='maybe';
+      case 'above': return a.flag==='cross' || a.flag==='above' || a.flag==='maybe';
       case 'nomatch': return a.inTrade && a.matched===false;
     }
     return true;
@@ -927,7 +935,8 @@ function render(){
   if(comb && S.limit!=null){
     var on=({tot:'total',st:'short-term',lt:'long-term'})[S.limitOn];
     notes+='<div class="warn'+(info.cross?' bad':'')+'"><b>'+plural(info.cross,'account')+' '+(info.cross===1?'crosses':'cross')+' '+fmtDollar(S.limit)+' of '+on+' gain on this trade.</b> '
-      +info.above+' already above it before the trade'+(info.under?', '+info.under+' brought back under it by the trade':'')+'.</div>';
+      +info.above+' already above it before the trade'+(info.under?', '+info.under+' brought back under it by the trade':'')+'.'
+      +(info.maybe?' <b>'+plural(info.maybe,'more account')+' could cross it</b> depending on how mixed or unclassified trades split; check the lots.':'')+'</div>';
   }
   $('notes').innerHTML=notes;
 

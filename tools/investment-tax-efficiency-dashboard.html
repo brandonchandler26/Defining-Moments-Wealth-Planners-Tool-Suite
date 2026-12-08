@@ -4173,6 +4173,7 @@ if (typeof window !== 'undefined') {
         function modelNotes(inputs, finalYear) {
             const notes = [];
             notes.push('Scope: the state rate applies to the Traditional and Roth comparison only; the taxable account uses the federal ordinary and long-term rates you selected, with no state tax.');
+            notes.push('The taxable account value is before tax on any gain still unrealized at the end of the horizon. Selling it would cost more tax, so the taxable account is shown at its best case next to the Traditional after-tax and Roth values.');
             const contrib = a => { let t = 0; for (let y = 1; y <= inputs.timeHorizon; y++) { const c = getContributions(y, a); t += c.initial + c.contribution; } return t; };
             const cR = contrib('roth'), cT = contrib('taxable');
             if (Math.abs(cR - cT) > 0.5) notes.push(`The Roth and taxable accounts are funded differently (${formatCurrency(cR)} vs ${formatCurrency(cT)} over the horizon), so the growth gap reflects funding as well as taxes. Accounts are compared at equal deposits, not equal household cost.`);
