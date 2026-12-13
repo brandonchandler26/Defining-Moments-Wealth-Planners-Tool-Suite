@@ -1,4 +1,4 @@
-# Brandon Chandler Planning Tools
+# BC Planning Tools
 
 A browser-based suite of financial planning tools. Every tool is a standalone HTML page that runs locally, with no server, install, or build step.
 
@@ -40,4 +40,4 @@ Everything entered stays in your browser's local storage. Nothing is sent to a s
 
 These tools are for planning and illustration only and do not constitute tax, legal, or investment advice. Verify figures before client use.
 
-© 2026 Brandon Chandler Planning Tools
+© 2026 BC Planning Tools
