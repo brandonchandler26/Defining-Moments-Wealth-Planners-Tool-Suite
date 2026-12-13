@@ -1,5 +1,5 @@
 /**
- * present.js - shared presentation mode for the DMWP suite (audit item #40).
+ * present.js - shared presentation mode for the tool suite (audit item #40).
  *
  * Include with <script src="present.js"></script> at the end of <body>.
  * Adds a floating "Present" button that toggles a meeting-friendly view:
