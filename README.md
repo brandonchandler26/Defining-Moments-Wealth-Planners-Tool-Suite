@@ -1,4 +1,4 @@
-# Defining Moments Wealth Planners Tool Suite
+# BC Planning Tools
 
 A browser-based suite of financial planning tools. Every tool is a standalone HTML page that runs locally, with no server, install, or build step.
 
@@ -27,7 +27,7 @@ A browser-based suite of financial planning tools. Every tool is a standalone HT
 | Fund Evaluation Engine | `tools/fund-evaluation-engine.html` |
 | Acquisition Tracker | `tools/acquisition-tracker.html` |
 | Learning Resources | `tools/learning-resources.html` |
-| Fund Research | `dmwp-research/index.html` |
+| Fund Research | `research/index.html` |
 | Advisor Task Dashboard | `task-dashboard.html` |
 
 `tools/present.js` is a shared helper loaded by several tools. Tax tables, limits, and other shared code are embedded in each page.
@@ -40,4 +40,4 @@ Everything entered stays in your browser's local storage. Nothing is sent to a s
 
 These tools are for planning and illustration only and do not constitute tax, legal, or investment advice. Verify figures before client use.
 
-© 2026 Defining Moments Wealth Planners
+© 2026 BC Planning Tools

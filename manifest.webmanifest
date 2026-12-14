@@ -1,6 +1,6 @@
 {
-  "name": "Defining Moments Wealth Planners Tool Suite",
-  "short_name": "DMWP",
+  "name": "BC Planning Tools",
+  "short_name": "BC Tools",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#0A2A6E",
