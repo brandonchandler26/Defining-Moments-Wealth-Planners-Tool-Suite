@@ -32,6 +32,8 @@ A browser-based suite of financial planning tools. Every tool is a standalone HT
 
 `tools/present.js` is a shared helper loaded by several tools. Tax tables, limits, and other shared code are embedded in each page.
 
+The Effective Tax Calculator covers 2026 and 2027, with a switch at the top. Its yearly figures are kept in `tax-data/`; see `tax-data/README.md` to add a year.
+
 ## Privacy
 
 Everything entered stays in your browser's local storage. Nothing is sent to a server.
