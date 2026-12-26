@@ -34,6 +34,10 @@ A browser-based suite of financial planning tools. Every tool is a standalone HT
 
 The Effective Tax Calculator covers 2026 and 2027, with a switch at the top. Its yearly figures are kept in `tax-data/`; see `tax-data/README.md` to add a year.
 
+### Tax Calculator to RMD vs Roth
+
+**Import data to RMD vs Roth tool**, in the Tax Calculator's Scenario Manager, opens the RMD tool with that scenario as the base income. In the RMD tool, **How taxes are figured** switches between a simple flat rate and imported tax data, and its drop-down also lists every scenario saved in the Tax Calculator. In imported mode the RMD tool loads `tools/tax-calculator.html` in a hidden frame and uses its tax engine for each projected year, so keep both files in the same folder.
+
 ## Privacy
 
 Everything entered stays in your browser's local storage. Nothing is sent to a server.

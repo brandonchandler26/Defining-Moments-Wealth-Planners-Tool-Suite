@@ -6328,8 +6328,10 @@ let PAL_AGI_PHASEOUT;
 let PAL_MAX_DEDUCTION;
 
 // Points every constant above at the selected tax year. Runs once at load and on each year change.
-function bindTaxYear(year) {
+// adjust, when given, may change FinancialConstants before they are read (projected years only).
+function bindTaxYear(year, adjust) {
   TaxYears.set(year);
+  if (adjust) adjust(FinancialConstants);
   CURRENT_TAX_YEAR = FinancialConstants.currentYear || new Date().getFullYear();
   FEDERAL_TAX_BRACKETS = FinancialConstants.federalBrackets;
   LTCG_BRACKETS = FinancialConstants.capitalGainsBrackets;
@@ -6491,6 +6493,104 @@ function rememberTaxYear(year) {
   try { localStorage.setItem(TAX_YEAR_KEY, JSON.stringify({ year, on: new Date().getFullYear() })); } catch (e) { /* storage unavailable */ }
 }
 bindTaxYear(rememberedTaxYear());
+
+// ===== RMD vs Roth link =====
+// "Import data to RMD vs Roth tool" stores the open scenario under RMD_IMPORT_KEY and opens that tool.
+// The RMD tool then loads this page in a hidden frame (#tax-engine) and asks it, by postMessage, for the
+// tax on a range of IRA withdrawals and conversions in every projected year. Both tools therefore use
+// this one tax engine. Nothing leaves the browser.
+const RMD_IMPORT_KEY = 'taxCalculatorRmdImport';
+const TAX_WORKSPACE_KEY = 'taxCalculatorWorkspace'; // open tabs, kept for this browser session only
+const IS_TAX_ENGINE_FRAME = window.parent !== window && window.location.hash === '#tax-engine';
+// Extra IRA income, in dollars, at which each year's tax is worked out. The RMD tool interpolates between them.
+const RMD_TAX_GRID = (() => {
+  const grid = [0];
+  for (const [end, step] of [[200000, 5000], [500000, 12500], [1000000, 50000], [3000000, 250000]])
+    while (grid[grid.length - 1] < end) grid.push(grid[grid.length - 1] + step);
+  return grid;
+})();
+// Rules for a year past the newest loaded table: indexed amounts grow, temporary provisions end on schedule.
+// Social Security taxation and NIIT thresholds are not indexed by law, so they stay as they are.
+function projectFederalConstants(F, tableYear, year, growthPct) {
+  const years = year - tableYear;
+  F.currentYear = year;
+  if (years <= 0) return;
+  if (growthPct && typeof TaxHistory !== 'undefined') {
+    const grow = v => typeof v === 'number' ? (Number.isFinite(v) ? TaxHistory.grow(v, growthPct, years) : v)
+      : Array.isArray(v) ? v.map(grow) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, grow(x)])) : v;
+    const next = TaxHistory.projectFederal(F, tableYear, year, growthPct);
+    F.federalBrackets = next.federalBrackets;
+    F.capitalGainsBrackets = next.capitalGainsBrackets;
+    F.standardDeduction = { ...F.standardDeduction, ...next.standardDeduction };
+    for (const key of ['exemption', 'phaseoutThreshold', 'breakpoint', 'breakpointMFS']) F.amt[key] = grow(F.amt[key]);
+    F.qbi.thresholds = grow(F.qbi.thresholds);
+  }
+  if (year > 2028) { // P.L. 119-21: senior, tips, overtime and car-loan deductions cover 2025 to 2028
+    F.obbba.senior65Plus.amount = 0;
+    F.obbba.tips.maxDeduction = 0;
+    F.obbba.overtime.maxSingleHOH = F.obbba.overtime.maxMFJ = 0;
+    F.obbba.autoLoanInterest.maxDeduction = 0;
+  }
+  if (year >= 2030) { // SALT cap returns to $10,000, with no phase-down
+    Object.assign(F.salt, { limit: 10000, limitMFS: 5000, phasedownRate: 0 });
+  } else {
+    for (const key of ['limit', 'limitMFS', 'phasedownThreshold', 'phasedownThresholdMFS']) F.salt[key] = Math.round(F.salt[key] * Math.pow(1.01, years));
+  }
+}
+// The scenario as it stands in one projected year, before any IRA withdrawal or conversion from the RMD tool.
+function scenarioForProjectedYear(data, scenarioYear, year, options) {
+  const d = { ...data, rothConversion: 0, rothConversionP2: 0 };
+  const joint = d.filingStatus === 'mfj', people = joint ? ['P1', 'P2'] : ['P1'];
+  if (options.birthYears[0]) d.birthYearOfOldestFiler = options.birthYears[0];
+  if (joint && options.birthYears[1]) d.spouseBirthYear = options.birthYears[1];
+  d.numFilers65Plus = (year - d.birthYearOfOldestFiler >= 65 ? 1 : 0) + (joint && year - d.spouseBirthYear >= 65 ? 1 : 0);
+  const clear = (...fields) => fields.forEach(f => { d[f] = typeof d[f] === 'boolean' ? false : 0; });
+  const stopped = people.map((_, i) => year >= options.workStopYears[i]);
+  if (stopped[0]) {
+    clear('w2IncomeP1', 'selfEmploymentIncome', 'traditional401k', 'roth401k', 'afterTax401k', 'employer401k', 'useMax401k', 'coveredByRetirementPlan',
+      'traditionalIRA_P1', 'rothIRA_P1', 'sepSolo401kContributions', 'sepOtherAnnualAdditions', 'soloEnabledP1', 'soloTraditionalP1', 'soloRothP1', 'simpleIraContributions');
+    d.priorEmployerWagesP1 = null;
+  }
+  if (joint && stopped[1]) {
+    clear('w2IncomeP2', 'selfEmploymentIncomeP2', 'spouseTraditional401k', 'spouseRoth401k', 'spouseAfterTax401k', 'spouseEmployer401k', 'spouseUseMax401k', 'spouseCoveredByRetirementPlan',
+      'traditionalIRA_P2', 'rothIRA_P2', 'sepSolo401kContributionsP2', 'sepOtherAnnualAdditionsP2', 'soloEnabledP2', 'soloTraditionalP2', 'soloRothP2', 'simpleIraContributionsP2');
+    d.priorEmployerWagesP2 = null;
+  }
+  if (stopped.every(Boolean)) {
+    clear('hsaContributions', 'hsaContributionsP2', 'hsaEmployerP1', 'hsaEmployerP2', 'useMaxIRA', 'useMaxHSA', 'useMaxRothIRA', 'qualifiedTipsIncome', 'qualifiedOvertimeIncome', 'numChildren');
+    if ((data.selfEmploymentIncome || data.selfEmploymentIncomeP2) && !data.k1Income && !data.rentalIncome) clear('qbiUseReconciledInput', 'qbiUseBusinessRows');
+  }
+  people.forEach((p, i) => {
+    const ss = i ? 'socialSecurityIncomeP2' : 'socialSecurityIncome', dist = i ? 'form1099RIncomeP2' : 'form1099RIncome', later = options.futureSS[i] || {};
+    const amount = data[ss] > 0 ? data[ss] : later.amount > 0 && year >= later.startYear ? later.amount : 0;
+    d[ss] = typeof TaxHistory === 'undefined' ? amount : TaxHistory.grow(amount, options.colaPct || 0, Math.max(0, year - scenarioYear));
+    if (stopped[i]) d['ssEarningsMode' + p] = 'received';
+    // IRA withdrawals already inside the 1099-R figure come out: the RMD tool projects its own.
+    d[dist] = Math.max(0, (data[dist] || 0) - (options.iraIn1099R[i] || 0));
+  });
+  if (!options.repeatGains && year > scenarioYear) clear('shortTermCapitalGains', 'longTermCapitalGains', 'scheduleDCollectibles', 'scheduleDUnrecaptured');
+  return d;
+}
+// Federal and state tax for one projected year at every grid amount. w: withdrawals, c: conversions
+// (null when they are taxed alike; they differ only in some states).
+function rmdTaxYearTable(calculate, data, scenarioYear, year, options) {
+  const tableYear = Math.min(TaxYears.newest(), Math.max(TaxYears.BASE_YEAR, year));
+  bindTaxYear(tableYear, F => projectFederalConstants(F, tableYear, year, options.bracketGrowthPct || 0));
+  const base = scenarioForProjectedYear(data, scenarioYear, year, options);
+  const share = base.filingStatus === 'mfj' ? options.share1 : 1;
+  const at = (kind, x) => {
+    const d = { ...base };
+    if (kind === 'w') { d.form1099RIncome += x * share; if (share < 1) d.form1099RIncomeP2 += x * (1 - share); }
+    else { d.rothConversion = x * share; d.rothConversionP2 = x * (1 - share); }
+    const r = calculate(d), state = r.stateIncomeTax || 0;
+    if (!Number.isFinite(r.totalEstimatedTax) || !Number.isFinite(state)) throw new Error('No tax result for ' + year + '.');
+    return [r.totalEstimatedTax - state, state, r];
+  };
+  const zero = at('w', 0);
+  const curve = kind => RMD_TAX_GRID.map(x => { const r = at(kind, x); return [r[0] - zero[0], r[1] - zero[1]]; });
+  const same = [20000, 60000, 150000, 400000].every(x => { const a = at('w', x), b = at('c', x); return Math.abs(a[0] - b[0]) < 1 && Math.abs(a[1] - b[1]) < 1; });
+  return { year, tableYear, base: { federal: zero[2].netFederalIncomeTax, state: zero[1], agi: zero[2].calculatedAGI, bracket: zero[2].currentBracket }, w: curve('w'), c: same ? null : curve('c') };
+}
 
 // ===== Your MAGI page (B57) =====
 // Presentation only: every amount below is read from calculateFinancials() results and its
@@ -13079,6 +13179,84 @@ function App() {
     }
     return Math.max(0, tax);
   };
+  // Hidden-frame duty: answer the RMD tool. One year per tick keeps that page responsive; a newer request replaces an older one.
+  useEffect(() => {
+    if (!IS_TAX_ENGINE_FRAME) return;
+    let latest = 0;
+    const reply = (origin, message) => window.parent.postMessage(message, origin && origin !== 'null' ? origin : '*');
+    const onMessage = async e => {
+      if (e.source !== window.parent || !e.data || e.data.type !== 'TAX_CURVES_REQUEST') return;
+      const { id, scenario, options } = e.data, run = ++latest;
+      try {
+        const data = migrateScenarioData(scenario.data);
+        if (!data) throw new Error('This saved tax scenario is damaged.');
+        const scenarioYear = Number(scenario.taxYear) || TaxYears.BASE_YEAR, years = [];
+        for (let year = options.firstYear; year <= options.lastYear; year++) {
+          years.push(rmdTaxYearTable(calculateFinancials, data, scenarioYear, year, options));
+          await new Promise(resolve => setTimeout(resolve, 0));
+          if (run !== latest) return;
+        }
+        reply(e.origin, { type: 'TAX_CURVES', id, grid: RMD_TAX_GRID, years, newestTableYear: TaxYears.newest(), growthModel: typeof TaxHistory !== 'undefined' });
+      } catch (error) {
+        reply(e.origin, { type: 'TAX_CURVES', id, error: error.message });
+      }
+    };
+    window.addEventListener('message', onMessage);
+    reply(null, { type: 'TAX_ENGINE_READY' });
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+  const handleSendToRmdTool = () => {
+    const joint = currentScenarioData.filingStatus === 'mfj';
+    if (!currentScenarioData.birthYearOfOldestFiler || joint && !currentScenarioData.spouseBirthYear) {
+      alert(`Enter the birth year${joint ? 's' : ''} in "${currentScenarioName}" first. The RMD projection starts from ${joint ? 'them' : 'it'}.`);
+      return;
+    }
+    try {
+      localStorage.setItem(RMD_IMPORT_KEY, JSON.stringify({
+        id: String(Date.now()),
+        name: currentScenarioName,
+        data: currentScenarioData,
+        taxYear,
+        clientName1: localClientName1 || (clientNames.client1 === 'Your' ? '' : clientNames.client1),
+        clientName2: joint ? localClientName2 || (clientNames.client2 === 'Spouse' ? '' : clientNames.client2) : '',
+        timestamp: new Date().toISOString(),
+        applied: false
+      }));
+    } catch (e) {
+      alert('The data was not sent: this browser could not store it. ' + e.message);
+      return;
+    }
+    // Leaving this page would drop unsaved tabs, so keep them for the way back.
+    try {
+      sessionStorage.setItem(TAX_WORKSPACE_KEY, JSON.stringify({
+        profileId: GlobalStateManager.getState().profileId, scenarios, activeScenario, clientType, localClientName1, localClientName2
+      }));
+    } catch (e) {
+      if (!confirm('This browser could not keep your open tabs. Unsaved scenarios will be lost. Continue?')) return;
+    }
+    if (window.parent !== window) window.parent.postMessage({ type: 'OPEN_TOOL', tool: 'rmd-roth' }, '*');
+    else window.location.href = 'rmd-roth-tool.html';
+  };
+  // Back from the RMD tool: reopen the same tabs, unless another client is now selected.
+  const [workspaceRestored, setWorkspaceRestored] = useState(false);
+  useEffect(() => {
+    if (IS_TAX_ENGINE_FRAME) return;
+    try {
+      const kept = JSON.parse(sessionStorage.getItem(TAX_WORKSPACE_KEY) || 'null');
+      sessionStorage.removeItem(TAX_WORKSPACE_KEY);
+      if (!kept || kept.profileId !== GlobalStateManager.getState().profileId) return;
+      const restored = kept.scenarios.map(s => ({ name: s.name, data: migrateScenarioData(s.data) }));
+      if (restored.length < 2 || restored.some(s => !s.data)) return;
+      setScenarios(restored);
+      setActiveScenario(kept.activeScenario === 'comparison' ? 'comparison' : Math.min(restored.length - 1, Number(kept.activeScenario) || 0));
+      setClientType(kept.clientType || 'single');
+      setLocalClientName1(kept.localClientName1 || '');
+      setLocalClientName2(kept.localClientName2 || '');
+      setWorkspaceRestored(true);
+    } catch (e) {
+      console.warn('Tax Calculator: open tabs could not be restored', e);
+    }
+  }, []);
   const scenarioCalculations = useMemo(() => scenarios.map(s => calculateFinancials(s.data)), [scenarios, taxYear]);
   const calculations = scenarioCalculations[activeIndex];
 
@@ -13283,7 +13461,13 @@ function App() {
     className: BUTTON_PRIMARY + " text-sm"
   }, "Export PDF Report"), React.createElement("button", {
     type: "button", onClick: handleExportExcel, className: BUTTON_SECONDARY + " text-sm"
-  }, "Export Excel")))), /*#__PURE__*/React.createElement("div", {
+  }, "Export Excel"))), activeScenario !== 'comparison' && React.createElement("div", {
+    className: "flex flex-wrap items-center justify-between gap-3 mt-4 pt-3 border-t border-gray-200"
+  }, React.createElement("p", {
+    className: "text-xs text-gray-600"
+  }, workspaceRestored ? "Your open scenarios are back as you left them. " : "", "Use \"" + currentScenarioName + "\" as the starting point for RMD and conversion projections. Its Roth conversion is left out of the base income."), React.createElement("button", {
+    type: "button", onClick: handleSendToRmdTool, className: BUTTON_PRIMARY + " text-sm"
+  }, "Import data to RMD vs Roth tool"))), /*#__PURE__*/React.createElement("div", {
     className: "flex flex-wrap justify-center items-end mb-8 gap-x-4 gap-y-2 border-b-2 border-gray-200 pb-1"
   }, scenarios.map((s, i) => /*#__PURE__*/React.createElement("div", {
     key: i,

@@ -4144,7 +4144,181 @@ const generateCenteredMarketReturns = (targetYears, targetRatePct) => {
   const factor = (1 + target / 100) / (1 + modelMedian);
   return raw.map(r => ((1 + r / 100) * factor - 1) * 100);
 };
-const calculateProjection = (birthYear, currentBalance, returnSequence, standardPreRMD, preRMDOverrides, standardRothConv, rothConvOverrides, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD = false, spouseBirthYear = null, isSpouseSoleBeneficiary = false, additionalWithdrawal = 0, taxPaymentSource = 'outside', postRMDRothConv = 0, postRMDConvYears = 0, postRMDConvOverrides = {}, conversionTiming = 'end') => {
+
+// ===== Tax Calculator link =====
+// Imported-tax mode asks tax-calculator.html (loaded in a hidden frame) for the household's tax on a range
+// of IRA withdrawals and conversions in every projected year, on top of the imported income. The projection
+// interpolates in those tables, so both tools share one tax engine. Nothing leaves the browser.
+const TAX_IMPORT_KEY = 'taxCalculatorRmdImport';
+const TAX_SAVED_KEY = 'taxCalculatorSavedScenarios';
+const TaxEngine = (() => {
+  let frame = null, ready = null, lastId = 0;
+  const waiting = new Map();
+  const local = window.location.protocol === 'file:';
+  const missing = 'The Tax Calculator did not answer. Keep tax-calculator.html in the same folder as this tool, then reload.';
+  const open = () => ready || (ready = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { frame.remove(); ready = null; reject(new Error(missing)); }, 45000);
+    window.addEventListener('message', e => {
+      if (!frame || e.source !== frame.contentWindow || !e.data) return;
+      if (e.data.type === 'TAX_ENGINE_READY') { clearTimeout(timer); resolve(); }
+      if (e.data.type === 'TAX_CURVES' && waiting.has(e.data.id)) {
+        const { resolve: done, reject: fail } = waiting.get(e.data.id);
+        waiting.delete(e.data.id);
+        if (e.data.error) fail(new Error(e.data.error)); else done(e.data);
+      }
+    });
+    frame = document.createElement('iframe');
+    frame.title = 'Tax Calculator engine';
+    frame.setAttribute('aria-hidden', 'true');
+    frame.tabIndex = -1;
+    frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden';
+    frame.src = 'tax-calculator.html#tax-engine';
+    document.body.appendChild(frame);
+  }));
+  return {
+    async curves(scenario, options) {
+      await open();
+      const id = ++lastId;
+      return new Promise((resolve, reject) => {
+        waiting.forEach((_, old) => waiting.delete(old)); // the engine drops older requests too
+        waiting.set(id, { resolve, reject });
+        frame.contentWindow.postMessage({ type: 'TAX_CURVES_REQUEST', id, scenario, options }, local ? '*' : window.location.origin);
+      });
+    }
+  };
+})();
+// prior: the other spouse's withdrawals and conversions by year, already taxed. The return is joint, so the
+// second spouse's money stacks on the first's. Within a year, withdrawals fill the lower brackets first.
+const makeTaxModel = (curves, key, prior = null) => {
+  const grid = curves.grid, last = grid.length - 1, byYear = new Map(curves.years.map(y => [y.year, y]));
+  const first = curves.years[0], final = curves.years[curves.years.length - 1];
+  const table = year => byYear.get(year) || (year < first.year ? first : final);
+  const read = (points, x) => {
+    if (x <= 0) return 0;
+    let lo = 0, hi = last;
+    while (hi - lo > 1) { const mid = lo + hi >> 1; if (grid[mid] <= x) lo = mid; else hi = mid; }
+    const t = (x - grid[lo]) / (grid[hi] - grid[lo]); // past the last point this extends the top rate
+    const a = points[lo], b = points[hi];
+    return a[0] + a[1] + t * (b[0] + b[1] - a[0] - a[1]);
+  };
+  const total = (y, w, c) => read(y.w, w) + (c > 0 ? read(y.c || y.w, w + c) - read(y.c || y.w, w) : 0);
+  return {
+    key, table,
+    taxOn(year, withdrawal, conversion) {
+      const y = table(year), p = prior && prior.get(year) || { w: 0, c: 0 };
+      const afterWithdrawal = total(y, p.w + withdrawal, p.c);
+      return {
+        withdrawalTax: withdrawal > 0 ? afterWithdrawal - total(y, p.w, p.c) : 0,
+        conversionTax: conversion > 0 ? total(y, p.w + withdrawal, p.c + conversion) - afterWithdrawal : 0
+      };
+    },
+    after: rows => makeTaxModel(curves, key, new Map(rows.map(r => [r.year, { w: r.withdrawal, c: r.conversion }])))
+  };
+};
+const taxModelAfter = (model, run) => model ? model.after(run.data) : null;
+const readTaxSources = () => {
+  const parse = key => { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { return null; } };
+  const usable = s => s && typeof s === 'object' && typeof s.name === 'string' && s.data && typeof s.data === 'object';
+  const last = parse(TAX_IMPORT_KEY), saved = parse(TAX_SAVED_KEY);
+  return {
+    last: usable(last) ? { ...last, origin: 'import' } : null,
+    saved: (Array.isArray(saved) ? saved : []).filter(usable).map(s => ({ ...s, origin: 'saved' }))
+  };
+};
+const taxSourceId = s => s ? s.origin + ':' + (s.id || s.timestamp || '') + ':' + s.name : '';
+const shortHash = text => {
+  let a = 5381, b = 52711;
+  for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); a = Math.imul(a, 33) ^ c; b = Math.imul(b, 31) + c | 0; }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36);
+};
+const TAX_STATUS_NAMES = { single: 'Single', mfj: 'Married filing jointly', mfs: 'Married filing separately', hoh: 'Head of household', widow: 'Qualifying surviving spouse', qss: 'Qualifying surviving spouse' };
+const amountOf = v => Math.max(0, Number(v) || 0);
+const taxSourceFacts = data => {
+  const joint = data.filingStatus === 'mfj', add = (...keys) => keys.reduce((sum, k) => sum + (Number(data[k]) || 0), 0);
+  return {
+    joint,
+    work: [amountOf(data.w2IncomeP1 || data.grossIncome) + amountOf(data.selfEmploymentIncome), joint ? amountOf(data.w2IncomeP2) + amountOf(data.selfEmploymentIncomeP2) : 0],
+    ss: [amountOf(data.socialSecurityIncome), joint ? amountOf(data.socialSecurityIncomeP2) : 0],
+    dist: [amountOf(data.form1099RIncome), joint ? amountOf(data.form1099RIncomeP2) : 0],
+    conversion: [amountOf(data.rothConversion), joint ? amountOf(data.rothConversionP2) : 0],
+    gains: add('shortTermCapitalGains', 'longTermCapitalGains'),
+    other: add('taxableInterest', 'qualifiedDividends', 'nonQualifiedDividends', 'rentalIncome', 'k1Income', 'alimonyReceived')
+  };
+};
+const defaultTaxSettings = data => {
+  const profile = typeof GlobalStateManager !== 'undefined' ? GlobalStateManager.getState() : {}, year = new Date().getFullYear();
+  const stopAge = (birth, client) => Math.max(Number(client?.retirementAge) || 65, birth ? year - birth + 1 : 0);
+  return {
+    workStopAge: [stopAge(data.birthYearOfOldestFiler, profile.client1), stopAge(data.spouseBirthYear, profile.client2)],
+    futureSS: [{ amount: 0, startAge: 67 }, { amount: 0, startAge: 67 }],
+    iraIn1099R: [0, 0],
+    repeatGains: true
+  };
+};
+const TaxSourceCard = ({ mode, setMode, source, sources, refresh, onPick, settings, setSettings, model, pending, error, flatText, labels, birthYears, rmdStartAges, joint, conversions, onUseConversion, growthText }) => {
+  const h = React.createElement;
+  const button = (value, text) => h('button', {
+    type: 'button', onClick: () => setMode(value), 'aria-pressed': mode === value,
+    className: `px-4 py-2 text-sm font-semibold border-2 border-brand-navy rounded-md ${mode === value ? 'bg-brand-navy text-white' : 'bg-white text-brand-navy hover:bg-gray-100'}`
+  }, text);
+  const options = [];
+  if (sources.last) options.push(sources.last);
+  const saved = sources.saved;
+  const listed = [...options, ...saved].some(s => taxSourceId(s) === taxSourceId(source));
+  const option = s => h('option', { key: taxSourceId(s), value: taxSourceId(s) }, `${s.name} (tax year ${s.taxYear || 2026})`);
+  const facts = source ? taxSourceFacts(source.data) : null;
+  const people = facts && facts.joint ? [0, 1] : [0];
+  const set = (key, i, value) => setSettings(prev => ({ ...prev, [key]: prev[key].map((v, j) => j === i ? value : v) }));
+  const field = (id, label, value, onChange, prefix) => h('label', { key: id, className: 'block text-xs text-gray-700' }, label,
+    h('span', { className: 'flex items-center gap-1 mt-1' }, prefix, h('input', {
+      type: 'number', min: 0, value, id, onChange: e => onChange(amountOf(e.target.value)), className: 'w-full p-2 border-2 border-gray-200 rounded-md font-mono text-sm bg-white'
+    })));
+  const inputs = [];
+  if (facts) for (const i of people) {
+    const who = labels[i];
+    if (facts.work[i] > 0) inputs.push(field('taxStop' + i, `${who}: work income of ${formatCurrency(facts.work[i])} stops at age`, settings.workStopAge[i], v => set('workStopAge', i, v)));
+    if (!facts.ss[i]) {
+      inputs.push(field('taxSS' + i, `${who}: future Social Security per year (none in this scenario)`, settings.futureSS[i].amount, v => set('futureSS', i, { ...settings.futureSS[i], amount: v }), '$'));
+      if (settings.futureSS[i].amount > 0) inputs.push(field('taxSSAge' + i, `${who}: Social Security starts at age`, settings.futureSS[i].startAge, v => set('futureSS', i, { ...settings.futureSS[i], startAge: v })));
+    }
+    if (facts.dist[i] > 0) inputs.push(field('taxIra' + i, `${who}: IRA withdrawals or RMDs inside the ${formatCurrency(facts.dist[i])} of 1099-R income`, settings.iraIn1099R[i], v => set('iraIn1099R', i, Math.min(v, facts.dist[i])), '$'));
+  }
+  const incomeLine = facts ? [['work', facts.work[0] + facts.work[1]], ['Social Security', facts.ss[0] + facts.ss[1]], ['1099-R', facts.dist[0] + facts.dist[1]], ['capital gains', facts.gains], ['interest, dividends and other', facts.other]]
+    .filter(([, v]) => v).map(([name, v]) => `${name} ${formatCurrency(v)}`).join(', ') : '';
+  const wantsIraCheck = facts && people.some(i => facts.dist[i] > 0 && !settings.iraIn1099R[i] && new Date().getFullYear() - birthYears[i] >= rmdStartAges[i]);
+  const pct = (year, base, amount) => { const t = model.taxOn(year, base, amount); return (t.conversionTax / amount * 100).toFixed(1) + '%'; };
+  const now = new Date().getFullYear();
+  const rmdYear = Math.max(now, birthYears[0] + Math.ceil(rmdStartAges[0]));
+  const convTotal = facts ? facts.conversion[0] + facts.conversion[1] : 0;
+  return h('section', { className: 'p-4 bg-white rounded-lg border border-gray-200 shadow-md', 'aria-labelledby': 'tax-source-title', id: 'tax-source-card' },
+    h('div', { className: 'flex flex-wrap items-center justify-between gap-3' },
+      h('h2', { id: 'tax-source-title', className: 'text-xs font-bold text-brand-navy uppercase tracking-widest' }, 'How taxes are figured'),
+      h('div', { className: 'flex flex-wrap gap-2', role: 'group', 'aria-label': 'How taxes are figured' }, button('flat', 'Simple flat rate'), button('imported', 'Imported tax data'))),
+    mode === 'flat' ? h('p', { className: 'text-sm text-gray-600 mt-3' }, flatText) : h('div', { className: 'mt-3 space-y-3' },
+      !sources.last && !saved.length && !source
+        ? h('p', { className: 'text-sm text-gray-700' }, 'No tax scenarios found yet. In the Tax Calculator, enter the client\u2019s return and press \u201CImport data to RMD vs Roth tool\u201D, or save a scenario there and it will be listed here. Until then this tool uses the flat rate.')
+        : h('label', { className: 'block text-xs font-bold text-brand-navy uppercase' }, 'Tax Calculator scenario',
+          h('select', {
+            id: 'taxSourceSelect', value: taxSourceId(source), onFocus: refresh, className: 'w-full p-2 mt-1 border-2 border-gray-200 rounded-md text-sm bg-white',
+            onChange: e => { const s = [...options, ...saved].find(x => taxSourceId(x) === e.target.value); if (s) onPick(s); }
+          }, !source && h('option', { value: '' }, 'Choose a scenario...'),
+            source && !listed && h('option', { value: taxSourceId(source) }, `${source.name} (copy kept with this projection)`),
+            sources.last && h('optgroup', { label: 'Last import' }, option(sources.last)),
+            saved.length > 0 && h('optgroup', { label: 'Saved in the Tax Calculator' }, saved.map(option)))),
+      source && h('p', { className: 'text-sm text-gray-700' }, h('strong', null, `${TAX_STATUS_NAMES[source.data.filingStatus] || 'Single'}, ${source.data.selectedState || 'no state selected'}. `), incomeLine ? `Base income each year: ${incomeLine}.` : 'No other income in this scenario.'),
+      error && h('p', { role: 'alert', className: 'text-sm p-2 rounded bg-red-50 border border-red-200' }, error + ' The figures below use the flat rate.'),
+      source && !error && pending && h('p', { role: 'status', className: 'text-sm p-2 rounded bg-yellow-50 border border-brand-gold' }, model ? 'Updating the tax figures...' : 'Working out the tax for each year. The figures below use the flat rate until this finishes.'),
+      model && h('p', { className: 'text-sm text-brand-navy', id: 'taxRateSummary' }, 'Tax on the next $50,000 converted: ', h('strong', null, pct(now, 0, 50000)), ` in ${now}`, rmdYear > now ? h(React.Fragment, null, ', ', h('strong', null, pct(rmdYear, 0, 50000)), ` in ${rmdYear}, before that year\u2019s RMD`) : null, '. Federal and state together.'),
+      wantsIraCheck && h('p', { className: 'text-sm p-2 rounded bg-amber-50 border border-amber-300' }, 'This client is already at RMD age. If the 1099-R figure includes IRA withdrawals, enter that part below so it isn\u2019t counted twice.'),
+      facts && (inputs.length > 0 || facts.gains !== 0) && h('div', { className: 'grid md:grid-cols-2 gap-3 items-end' }, inputs,
+        facts.gains !== 0 && h('label', { className: 'flex items-center gap-2 text-xs text-gray-700' }, h('input', { type: 'checkbox', id: 'taxRepeatGains', checked: settings.repeatGains, onChange: e => setSettings(prev => ({ ...prev, repeatGains: e.target.checked })), className: 'w-4 h-4 accent-brand-navy' }), `Repeat the ${formatCurrency(facts.gains)} of capital gains every year`)),
+      convTotal > 0 && h('div', { className: 'flex flex-wrap items-center gap-3 text-sm text-gray-700' }, `The scenario tested a ${formatCurrency(convTotal)} Roth conversion, which is not in the base income.`,
+        people.every(i => !facts.conversion[i] || conversions[i] === facts.conversion[i]) ? h('strong', null, 'It is set as the annual conversion here.')
+          : h('button', { type: 'button', onClick: () => onUseConversion(facts.conversion), className: 'px-3 py-1 text-xs font-semibold border border-brand-navy text-brand-navy rounded bg-white hover:bg-gray-100' }, 'Use it as the annual conversion')),
+      source && h('details', { className: 'text-xs text-gray-600' }, h('summary', { className: 'cursor-pointer font-semibold' }, 'What this does and doesn\u2019t include'),
+        h('p', { className: 'mt-1' }, 'Each year\u2019s tax is the extra federal and state tax caused by that year\u2019s IRA withdrawals and conversions, worked out by the Tax Calculator on top of the income above. It includes brackets, Social Security taxation, NIIT and AMT. ' + growthText + ' The senior, tips, overtime and car-loan deductions end after 2028 and the SALT cap returns to $10,000 in 2030, as current law says. Pensions and other income stay level, and state brackets stay at the latest loaded year. Medicare IRMAA surcharges and a change to single filing after a death are not included.'))));
+};
+const calculateProjection = (birthYear, currentBalance, returnSequence, standardPreRMD, preRMDOverrides, standardRothConv, rothConvOverrides, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD = false, spouseBirthYear = null, isSpouseSoleBeneficiary = false, additionalWithdrawal = 0, taxPaymentSource = 'outside', postRMDRothConv = 0, postRMDConvYears = 0, postRMDConvOverrides = {}, conversionTiming = 'end', taxModel = null) => {
   // Validate inputs - fail early if data is corrupt
   const safeNum = (x, fallback = 0) => {
     const n = parseFloat(x);
@@ -4273,10 +4447,12 @@ const calculateProjection = (birthYear, currentBalance, returnSequence, standard
     totalRMDDue += rmdDue;
     totalRMDShortfall += rmdShortfall;
 
+    // Imported tax data: this year's tax from the Tax Calculator tables. Otherwise the flat rate.
+    const yearTax = taxModel ? taxModel.taxOn(year, withdrawal, conversion) : null;
     // Calculate Effective Conversion based on Tax Payment Source
     let effectiveConversion = conversion;
     if (taxPaymentSource === 'withheld') {
-      const taxOnConversion = conversion * totalTaxRate;
+      const taxOnConversion = yearTax ? yearTax.conversionTax : conversion * totalTaxRate;
       effectiveConversion = Math.max(0, conversion - taxOnConversion);
     }
 
@@ -4303,10 +4479,10 @@ const calculateProjection = (birthYear, currentBalance, returnSequence, standard
     // Opus review 2026-10-11 (P2-039): tax withheld from a conversion is a distribution that
     // is not rolled over. Under 59½ it generally owes the 10% additional tax (no exception
     // modeled). Whole-year ages: age 59 or younger is treated as under 59½ (disclosed).
-    const earlyPenalty = taxPaymentSource === 'withheld' && age < 60 && conversion > 0 ? roundCents(conversion * totalTaxRate * 0.10) : 0;
-    const taxPaid = roundCents((withdrawal + conversion) * totalTaxRate + earlyPenalty);
+    const earlyPenalty = taxPaymentSource === 'withheld' && age < 60 && conversion > 0 ? roundCents((yearTax ? yearTax.conversionTax : conversion * totalTaxRate) * 0.10) : 0;
+    const taxPaid = roundCents((yearTax ? yearTax.withdrawalTax + yearTax.conversionTax : (withdrawal + conversion) * totalTaxRate) + earlyPenalty);
     // P2-035: split the flat-rate tax so wealth ledgers can fund each piece once.
-    const withdrawalTax = roundCents(withdrawal * totalTaxRate);
+    const withdrawalTax = roundCents(yearTax ? yearTax.withdrawalTax : withdrawal * totalTaxRate);
     const conversionTax = roundCents(taxPaid - withdrawalTax - earlyPenalty);
     totalTaxesPaid += taxPaid;
     totalConversionTax += conversionTax;
@@ -4478,7 +4654,7 @@ const buildBreakEvenTrack = (rows, opts) => {
     // Conversion tax from the side account is paid when the conversion happens:
     // January for a beginning-of-year conversion (before growth), else year end.
     const conversion = safeNum(row.conversion, 0);
-    const convTax = (payConvTaxFromSide ? rc(conversion * totalTaxRate) : 0) + safeNum(row.earlyPenalty, 0);
+    const convTax = (payConvTaxFromSide ? opts.taxFromRows ? safeNum(row.conversionTax, 0) : rc(conversion * totalTaxRate) : 0) + safeNum(row.earlyPenalty, 0);
     const payInJanuary = row.conversionTiming === 'begin';
     if (payInJanuary) taxable = rc(taxable - convTax);
     // 1. Grow the side account at the return rate less the tax drag.
@@ -4487,7 +4663,7 @@ const buildBreakEvenTrack = (rows, opts) => {
 
     // 2. Withdrawal proceeds, net of the tax on the withdrawal ONLY.
     const withdrawal = safeNum(row.withdrawal, 0);
-    const withdrawalTax = rc(withdrawal * totalTaxRate);
+    const withdrawalTax = opts.taxFromRows ? safeNum(row.withdrawalTax, 0) : rc(withdrawal * totalTaxRate);
     const netWithdrawal = rc(Math.max(0, withdrawal - withdrawalTax));
     const spendFromWithdrawal = spendMode === 'percent' ? rc(netWithdrawal * (Math.min(100, Math.max(0, spendAmt)) / 100)) : rc(Math.min(netWithdrawal, Math.max(0, spendAmt)));
     const reinvested = rc(Math.max(0, netWithdrawal - spendFromWithdrawal));
@@ -5260,7 +5436,7 @@ const RothBaselineReport = ({
   className: "font-bold text-brand-navy mb-2"
 }, "No-conversion annual projection"), /*#__PURE__*/React.createElement("p", {
   className: "text-sm text-gray-600 mb-3"
-}, "No Roth conversions. Planned withdrawals remain included. These are the baseline rows used for break-even; taxes use your selected flat rates. The baseline takes its first RMD in the required year without the strategy's optional delay."), isMonteCarlo && /*#__PURE__*/React.createElement("p", {
+}, "No Roth conversions. Planned withdrawals remain included. These are the baseline rows used for break-even; taxes use the method chosen under \"How taxes are figured\". The baseline takes its first RMD in the required year without the strategy's optional delay."), isMonteCarlo && /*#__PURE__*/React.createElement("p", {
   className: "text-sm text-gray-600 mb-3"
 }, "Shown on the representative strategy return path used for break-even. Totals along this path can differ from the separately calculated Monte Carlo summary medians."), [[name1, data], [name2, data2]].filter(([, rows]) => rows && rows.length).map(([name, rows], index) => /*#__PURE__*/React.createElement("div", {
   key: index,
@@ -5444,6 +5620,12 @@ const App = () => {
 
   const [fedTaxRate, setFedTaxRate] = useState(22);
   const [stateTaxRate, setStateTaxRate] = useState(5);
+  const [taxMode, setTaxMode] = useState('flat'); // 'flat' or 'imported' (Tax Calculator scenario)
+  const [taxSource, setTaxSource] = useState(null); // copy of the chosen tax scenario, saved with this projection
+  const [taxSources, setTaxSources] = useState(readTaxSources);
+  const [taxSettings, setTaxSettings] = useState(() => defaultTaxSettings({}));
+  const [taxCurves, setTaxCurves] = useState(null); // { key, model }
+  const [taxError, setTaxError] = useState(null); // { key, message }
   // Yearly growth for tax brackets and Social Security in year-by-year tax projections
   const [bracketGrowthPct, setBracketGrowthPct] = useState(TaxHistory.defaults.bracketGrowthPct);
   const [colaPct, setColaPct] = useState(TaxHistory.defaults.colaPct);
@@ -5562,10 +5744,76 @@ const App = () => {
   const yearsUntilRMD = rmdStartAge - currentAge;
   const yearsUntilRMD2 = rmdStartAge2 - currentAge2;
 
+  // ── Imported tax data ──
+  const refreshTaxSources = () => setTaxSources(readTaxSources());
+  const pickTaxSource = source => {
+    const data = source.data, joint = data.filingStatus === 'mfj' && data.spouseBirthYear > 0;
+    setTaxSource(DMWPData.clone(source));
+    setTaxSettings(defaultTaxSettings(data));
+    setTaxMode('imported');
+    if (data.birthYearOfOldestFiler > 0) {
+      const y = validateBirthYear(data.birthYearOfOldestFiler);
+      setBirthYear(y);
+      setBirthYearInput(String(y));
+    }
+    if (joint) {
+      const y = validateBirthYear(data.spouseBirthYear);
+      setBirthYear2(y);
+      setBirthYearInput2(String(y));
+    }
+    setClientType(joint ? 'joint' : 'single');
+    if (source.clientName1) setClientName1(source.clientName1);
+    if (source.clientName2) setClientName2(source.clientName2);
+  };
+  useEffect(() => {
+    const takeImport = () => {
+      const sources = readTaxSources();
+      setTaxSources(sources);
+      if (!sources.last || sources.last.applied) return;
+      const { origin, ...record } = sources.last;
+      try { localStorage.setItem(TAX_IMPORT_KEY, JSON.stringify({ ...record, applied: true })); } catch (e) { /* applied again on the next visit */ }
+      pickTaxSource({ ...record, applied: true, origin });
+    };
+    // Another tab changed the list. Only a newly opened page takes an import, so a background tab can't claim it.
+    const onStorage = e => { if (e.key === TAX_IMPORT_KEY || e.key === TAX_SAVED_KEY) refreshTaxSources(); };
+    takeImport();
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+  const taxRequest = useMemo(() => {
+    if (taxMode !== 'imported' || !taxSource) return null;
+    const births = [birthYear, clientType === 'joint' ? birthYear2 : taxSource.data.spouseBirthYear || 0], total = currentBalance + currentBalance2;
+    const share1 = clientType !== 'joint' ? 1 : total > 0 ? Math.round(currentBalance / total * 10) / 10 : 0.5;
+    const oldest = clientType === 'joint' ? Math.min(birthYear, birthYear2) : birthYear, youngest = clientType === 'joint' ? Math.max(birthYear, birthYear2) : birthYear;
+    const options = {
+      firstYear: currentYear, lastYear: Math.max(currentYear, Math.min(youngest + endAge, oldest + MAX_PROJECTION_AGE + 20)), birthYears: births, share1,
+      workStopYears: taxSettings.workStopAge.map((age, i) => (births[i] || births[0]) + age),
+      futureSS: taxSettings.futureSS.map((x, i) => ({ amount: x.amount, startYear: (births[i] || births[0]) + x.startAge })),
+      iraIn1099R: taxSettings.iraIn1099R, repeatGains: taxSettings.repeatGains, bracketGrowthPct, colaPct
+    };
+    const scenario = { data: taxSource.data, taxYear: taxSource.taxYear };
+    return { scenario, options, key: shortHash(JSON.stringify([scenario, options])) };
+  }, [taxMode, taxSource, taxSettings, birthYear, birthYear2, clientType, currentBalance, currentBalance2, endAge, currentYear, bracketGrowthPct, colaPct]);
+  const taxRequestKey = taxRequest ? taxRequest.key : null;
+  useEffect(() => {
+    if (!taxRequest || taxCurves && taxCurves.key === taxRequestKey) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      TaxEngine.curves(taxRequest.scenario, taxRequest.options).then(curves => {
+        if (live) { setTaxCurves({ key: taxRequestKey, model: makeTaxModel(curves, taxRequestKey) }); setTaxError(null); }
+      }).catch(e => { if (live) setTaxError({ key: taxRequestKey, message: e.message }); });
+    }, 300);
+    return () => { live = false; clearTimeout(timer); };
+  }, [taxRequestKey]);
+  const taxFailed = !!taxRequest && taxError?.key === taxRequestKey;
+  // While an edit is being worked out, the last tables for this scenario stay on screen.
+  const taxModel = taxRequest && taxCurves && !taxFailed ? taxCurves.model : null;
+  const taxPending = !!taxRequest && !taxFailed && taxCurves?.key !== taxRequestKey;
+
   // P3-015/034: results belong to the exact saved assumptions and engine version.
   const rothEngineVersion = '2026-11-09.mc-centered-samepath'; // invalidate saved simulations missing restored tax totals
   const constantsVersion = typeof FinancialConstants !== 'undefined' ? FinancialConstants.meta?.constantsVersion || 'legacy' : 'unavailable';
-  const inputSignature = JSON.stringify([constantsVersion, birthYear, birthYear2, clientType, client1SpouseIsBeneficiary, client2SpouseIsBeneficiary, currentAge, currentBalance, currentBalance2, totalTraditionalBalance, standardPreRMD, standardPreRMD2, preRMDOverrides, preRMDOverrides2, standardRothConv, standardRothConv2, rothConvOverrides, rothConvOverrides2, rmdStartAge, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, additionalWithdrawal, additionalWithdrawal2, conversionTaxSource, conversionTiming, enablePostRMDConv, postRMDRothConv, postRMDConvYears, postRMDConvMode, postRMDConvOverrides, enablePostRMDConv2, postRMDRothConv2, postRMDConvYears2, postRMDConvMode2, postRMDConvOverrides2, rateOfReturn, rmdSpendMode, rmdSpendAmount, taxableGrowthDrag, bracketGrowthPct, colaPct]);
+  const inputSignature = JSON.stringify([constantsVersion, birthYear, birthYear2, clientType, client1SpouseIsBeneficiary, client2SpouseIsBeneficiary, currentAge, currentBalance, currentBalance2, totalTraditionalBalance, standardPreRMD, standardPreRMD2, preRMDOverrides, preRMDOverrides2, standardRothConv, standardRothConv2, rothConvOverrides, rothConvOverrides2, rmdStartAge, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, additionalWithdrawal, additionalWithdrawal2, conversionTaxSource, conversionTiming, enablePostRMDConv, postRMDRothConv, postRMDConvYears, postRMDConvMode, postRMDConvOverrides, enablePostRMDConv2, postRMDRothConv2, postRMDConvYears2, postRMDConvMode2, postRMDConvOverrides2, rateOfReturn, rmdSpendMode, rmdSpendAmount, taxableGrowthDrag].concat(taxModel ? ['imported:' + taxModel.key] : []));
   const monteCarloStats = storedMonteCarloStats?.engineVersion === rothEngineVersion && storedMonteCarloStats?.inputSignature === inputSignature ? storedMonteCarloStats : null;
   const returnMode = requestedReturnMode === 'monte_carlo' && !monteCarloStats ? 'fixed' : requestedReturnMode;
   const runMonteCarlo = useCallback(() => {
@@ -5582,10 +5830,10 @@ const App = () => {
       if (isJoint) {
         const c1UseJoint = client1SpouseIsBeneficiary && birthYear2 - birthYear > 10;
         const c2UseJoint = client2SpouseIsBeneficiary && birthYear - birthYear2 > 10;
-        const run1 = calculateProjection(birthYear, currentBalance, sequence, standardPreRMD, preRMDOverrides, standardRothConv, rothConvOverrides, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c1UseJoint ? birthYear2 : null, c1UseJoint, additionalWithdrawal, conversionTaxSource, enablePostRMDConv ? postRMDRothConv : 0, enablePostRMDConv ? postRMDConvYears : 0, postRMDConvMode === 'vary' ? postRMDConvOverrides : {}, conversionTiming);
-        const run2 = calculateProjection(birthYear2, currentBalance2, sequence, standardPreRMD2, preRMDOverrides2, standardRothConv2, rothConvOverrides2, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c2UseJoint ? birthYear : null, c2UseJoint, additionalWithdrawal2, conversionTaxSource, enablePostRMDConv2 ? postRMDRothConv2 : 0, enablePostRMDConv2 ? postRMDConvYears2 : 0, postRMDConvMode2 === 'vary' ? postRMDConvOverrides2 : {}, conversionTiming);
-        const base1 = calculateProjection(birthYear, currentBalance, sequence, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c1UseJoint ? birthYear2 : null, c1UseJoint, additionalWithdrawal, 'outside');
-        const base2 = calculateProjection(birthYear2, currentBalance2, sequence, standardPreRMD2, preRMDOverrides2, 0, {}, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c2UseJoint ? birthYear : null, c2UseJoint, additionalWithdrawal2, 'outside');
+        const run1 = calculateProjection(birthYear, currentBalance, sequence, standardPreRMD, preRMDOverrides, standardRothConv, rothConvOverrides, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c1UseJoint ? birthYear2 : null, c1UseJoint, additionalWithdrawal, conversionTaxSource, enablePostRMDConv ? postRMDRothConv : 0, enablePostRMDConv ? postRMDConvYears : 0, postRMDConvMode === 'vary' ? postRMDConvOverrides : {}, conversionTiming, taxModel);
+        const run2 = calculateProjection(birthYear2, currentBalance2, sequence, standardPreRMD2, preRMDOverrides2, standardRothConv2, rothConvOverrides2, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c2UseJoint ? birthYear : null, c2UseJoint, additionalWithdrawal2, conversionTaxSource, enablePostRMDConv2 ? postRMDRothConv2 : 0, enablePostRMDConv2 ? postRMDConvYears2 : 0, postRMDConvMode2 === 'vary' ? postRMDConvOverrides2 : {}, conversionTiming, taxModelAfter(taxModel, run1));
+        const base1 = calculateProjection(birthYear, currentBalance, sequence, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c1UseJoint ? birthYear2 : null, c1UseJoint, additionalWithdrawal, 'outside', 0, 0, {}, 'end', taxModel);
+        const base2 = calculateProjection(birthYear2, currentBalance2, sequence, standardPreRMD2, preRMDOverrides2, 0, {}, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c2UseJoint ? birthYear : null, c2UseJoint, additionalWithdrawal2, 'outside', 0, 0, {}, 'end', taxModelAfter(taxModel, base1));
         const comboFinalTrad = run1.finalTradBalance + run2.finalTradBalance;
         const comboFinalRoth = run1.finalRothBalance + run2.finalRothBalance;
         results.push({
@@ -5606,8 +5854,8 @@ const App = () => {
           totalTaxesPaid: base1.totalTaxesPaid + base2.totalTaxesPaid
         });
       } else {
-        const strategyRun = calculateProjection(birthYear, totalTraditionalBalance, sequence, standardPreRMD, preRMDOverrides, standardRothConv, rothConvOverrides, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, null, false, additionalWithdrawal, conversionTaxSource, enablePostRMDConv ? postRMDRothConv : 0, enablePostRMDConv ? postRMDConvYears : 0, postRMDConvMode === 'vary' ? postRMDConvOverrides : {}, conversionTiming);
-        const baselineRun = calculateProjection(birthYear, totalTraditionalBalance, sequence, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, null, false, additionalWithdrawal, 'outside');
+        const strategyRun = calculateProjection(birthYear, totalTraditionalBalance, sequence, standardPreRMD, preRMDOverrides, standardRothConv, rothConvOverrides, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, null, false, additionalWithdrawal, conversionTaxSource, enablePostRMDConv ? postRMDRothConv : 0, enablePostRMDConv ? postRMDConvYears : 0, postRMDConvMode === 'vary' ? postRMDConvOverrides : {}, conversionTiming, taxModel);
+        const baselineRun = calculateProjection(birthYear, totalTraditionalBalance, sequence, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, null, false, additionalWithdrawal, 'outside', 0, 0, {}, 'end', taxModel);
         results.push({
           finalTotalBalance: strategyRun.finalTradBalance + strategyRun.finalRothBalance,
           finalTradBalance: strategyRun.finalTradBalance,
@@ -5653,7 +5901,7 @@ const App = () => {
       startingBalance: startBal
     });
     setReturnMode('monte_carlo');
-  }, [birthYear, birthYear2, clientType, client1SpouseIsBeneficiary, client2SpouseIsBeneficiary, currentAge, currentBalance, currentBalance2, totalTraditionalBalance, standardPreRMD, standardPreRMD2, preRMDOverrides, preRMDOverrides2, standardRothConv, standardRothConv2, rothConvOverrides, rothConvOverrides2, rmdStartAge, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, additionalWithdrawal, additionalWithdrawal2, conversionTaxSource, conversionTiming, enablePostRMDConv, postRMDRothConv, postRMDConvYears, postRMDConvMode, postRMDConvOverrides, enablePostRMDConv2, postRMDRothConv2, postRMDConvYears2, postRMDConvMode2, postRMDConvOverrides2, inputSignature]);
+  }, [birthYear, birthYear2, clientType, client1SpouseIsBeneficiary, client2SpouseIsBeneficiary, currentAge, currentBalance, currentBalance2, totalTraditionalBalance, standardPreRMD, standardPreRMD2, preRMDOverrides, preRMDOverrides2, standardRothConv, standardRothConv2, rothConvOverrides, rothConvOverrides2, rmdStartAge, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, additionalWithdrawal, additionalWithdrawal2, conversionTaxSource, conversionTiming, enablePostRMDConv, postRMDRothConv, postRMDConvYears, postRMDConvMode, postRMDConvOverrides, enablePostRMDConv2, postRMDRothConv2, postRMDConvYears2, postRMDConvMode2, postRMDConvOverrides2, inputSignature, taxModel]);
   const generateSinglePath = useCallback(mode => {
     const yearsToProject = Math.max(1, endAge - (clientType === 'joint' ? Math.min(currentAge, currentAge2) : currentAge) + 5);
     const sequence = mode === 'fixed' ? Array(yearsToProject).fill(parseFloat(rateOfReturn)) : generateCenteredMarketReturns(yearsToProject, rateOfReturn);
@@ -5696,8 +5944,8 @@ const App = () => {
       const mcIsJoint = clientType === 'joint' && !!monteCarloStats.p50.data2;
       const mcC1UseJoint = client1SpouseIsBeneficiary && birthYear2 - birthYear > 10;
       const mcC2UseJoint = client2SpouseIsBeneficiary && birthYear - birthYear2 > 10;
-      const mcBase1 = calculateProjection(birthYear, mcIsJoint ? currentBalance : totalTraditionalBalance, mcSeq, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, mcIsJoint && mcC1UseJoint ? birthYear2 : null, mcIsJoint && mcC1UseJoint, additionalWithdrawal, 'outside');
-      const mcBase2 = mcIsJoint ? calculateProjection(birthYear2, currentBalance2, mcSeq, standardPreRMD2, preRMDOverrides2, 0, {}, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, mcC2UseJoint ? birthYear : null, mcC2UseJoint, additionalWithdrawal2, 'outside') : null;
+      const mcBase1 = calculateProjection(birthYear, mcIsJoint ? currentBalance : totalTraditionalBalance, mcSeq, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, mcIsJoint && mcC1UseJoint ? birthYear2 : null, mcIsJoint && mcC1UseJoint, additionalWithdrawal, 'outside', 0, 0, {}, 'end', taxModel);
+      const mcBase2 = mcIsJoint ? calculateProjection(birthYear2, currentBalance2, mcSeq, standardPreRMD2, preRMDOverrides2, 0, {}, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, mcC2UseJoint ? birthYear : null, mcC2UseJoint, additionalWithdrawal2, 'outside', 0, 0, {}, 'end', taxModelAfter(taxModel, mcBase1)) : null;
       return {
         displayData: monteCarloStats.p50.data,
         displayData2: monteCarloStats.p50.data2 || null,
@@ -5728,11 +5976,11 @@ const App = () => {
     const sequenceToUse = returnMode === 'fixed' ? Array(150).fill(Number(rateOfReturn)) : singleSequence.length ? singleSequence : Array(150).fill(Number(rateOfReturn));
     if (clientType === 'joint') {
       const client1UseJoint = client1SpouseIsBeneficiary && birthYear2 - birthYear > 10;
-      const run1 = calculateProjection(birthYear, currentBalance, sequenceToUse, standardPreRMD, preRMDOverrides, standardRothConv, rothConvOverrides, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, client1UseJoint ? birthYear2 : null, client1UseJoint, additionalWithdrawal, conversionTaxSource, enablePostRMDConv ? postRMDRothConv : 0, enablePostRMDConv ? postRMDConvYears : 0, postRMDConvMode === 'vary' ? postRMDConvOverrides : {}, conversionTiming);
-      const baseline1 = calculateProjection(birthYear, currentBalance, sequenceToUse, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, client1UseJoint ? birthYear2 : null, client1UseJoint, additionalWithdrawal, 'outside');
+      const run1 = calculateProjection(birthYear, currentBalance, sequenceToUse, standardPreRMD, preRMDOverrides, standardRothConv, rothConvOverrides, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, client1UseJoint ? birthYear2 : null, client1UseJoint, additionalWithdrawal, conversionTaxSource, enablePostRMDConv ? postRMDRothConv : 0, enablePostRMDConv ? postRMDConvYears : 0, postRMDConvMode === 'vary' ? postRMDConvOverrides : {}, conversionTiming, taxModel);
+      const baseline1 = calculateProjection(birthYear, currentBalance, sequenceToUse, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, client1UseJoint ? birthYear2 : null, client1UseJoint, additionalWithdrawal, 'outside', 0, 0, {}, 'end', taxModel);
       const client2UseJoint = client2SpouseIsBeneficiary && birthYear - birthYear2 > 10;
-      const run2 = calculateProjection(birthYear2, currentBalance2, sequenceToUse, standardPreRMD2, preRMDOverrides2, standardRothConv2, rothConvOverrides2, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, client2UseJoint ? birthYear : null, client2UseJoint, additionalWithdrawal2, conversionTaxSource, enablePostRMDConv2 ? postRMDRothConv2 : 0, enablePostRMDConv2 ? postRMDConvYears2 : 0, postRMDConvMode2 === 'vary' ? postRMDConvOverrides2 : {}, conversionTiming);
-      const baseline2 = calculateProjection(birthYear2, currentBalance2, sequenceToUse, standardPreRMD2, preRMDOverrides2, 0, {}, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, client2UseJoint ? birthYear : null, client2UseJoint, additionalWithdrawal2, 'outside');
+      const run2 = calculateProjection(birthYear2, currentBalance2, sequenceToUse, standardPreRMD2, preRMDOverrides2, standardRothConv2, rothConvOverrides2, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, client2UseJoint ? birthYear : null, client2UseJoint, additionalWithdrawal2, conversionTaxSource, enablePostRMDConv2 ? postRMDRothConv2 : 0, enablePostRMDConv2 ? postRMDConvYears2 : 0, postRMDConvMode2 === 'vary' ? postRMDConvOverrides2 : {}, conversionTiming, taxModelAfter(taxModel, run1));
+      const baseline2 = calculateProjection(birthYear2, currentBalance2, sequenceToUse, standardPreRMD2, preRMDOverrides2, 0, {}, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, client2UseJoint ? birthYear : null, client2UseJoint, additionalWithdrawal2, 'outside', 0, 0, {}, 'end', taxModelAfter(taxModel, baseline1));
 
       // End wealth: combine taxable accounts for both clients
       const ew1Strategy = calculateEndWealth(run1.data, ...ewParams);
@@ -5776,8 +6024,8 @@ const App = () => {
     }
 
     // Single client mode
-    const strategyRun = calculateProjection(birthYear, totalTraditionalBalance, sequenceToUse, standardPreRMD, preRMDOverrides, standardRothConv, rothConvOverrides, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, null, false, additionalWithdrawal, conversionTaxSource, enablePostRMDConv ? postRMDRothConv : 0, enablePostRMDConv ? postRMDConvYears : 0, postRMDConvMode === 'vary' ? postRMDConvOverrides : {}, conversionTiming);
-    const baselineRun = calculateProjection(birthYear, totalTraditionalBalance, sequenceToUse, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, null, false, additionalWithdrawal, 'outside');
+    const strategyRun = calculateProjection(birthYear, totalTraditionalBalance, sequenceToUse, standardPreRMD, preRMDOverrides, standardRothConv, rothConvOverrides, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, null, false, additionalWithdrawal, conversionTaxSource, enablePostRMDConv ? postRMDRothConv : 0, enablePostRMDConv ? postRMDConvYears : 0, postRMDConvMode === 'vary' ? postRMDConvOverrides : {}, conversionTiming, taxModel);
+    const baselineRun = calculateProjection(birthYear, totalTraditionalBalance, sequenceToUse, standardPreRMD, preRMDOverrides, 0, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, null, false, additionalWithdrawal, 'outside', 0, 0, {}, 'end', taxModel);
     const ewStrategy = calculateEndWealth(strategyRun.data, ...ewParams);
     const ewBaseline = calculateEndWealth(baselineRun.data, ...ewParams);
     const strategyTotal = strategyRun.finalTradBalance + strategyRun.finalRothBalance + ewStrategy.finalTaxableBalance;
@@ -5808,7 +6056,7 @@ const App = () => {
         taxable: ewStrategy.finalTaxableBalance
       }
     };
-  }, [returnMode, rateOfReturn, monteCarloStats, singleSequence, birthYear, birthYear2, clientType, client1SpouseIsBeneficiary, client2SpouseIsBeneficiary, currentBalance, currentBalance2, totalTraditionalBalance, standardPreRMD, standardPreRMD2, preRMDOverrides, preRMDOverrides2, standardRothConv, standardRothConv2, rothConvOverrides, rothConvOverrides2, rmdStartAge, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, rmdSpendMode, rmdSpendAmount, taxableGrowthDrag, additionalWithdrawal, additionalWithdrawal2, conversionTaxSource, conversionTiming, enablePostRMDConv, postRMDRothConv, postRMDConvYears, postRMDConvMode, postRMDConvOverrides, enablePostRMDConv2, postRMDRothConv2, postRMDConvYears2, postRMDConvMode2, postRMDConvOverrides2]);
+  }, [returnMode, rateOfReturn, monteCarloStats, singleSequence, birthYear, birthYear2, clientType, client1SpouseIsBeneficiary, client2SpouseIsBeneficiary, currentBalance, currentBalance2, totalTraditionalBalance, standardPreRMD, standardPreRMD2, preRMDOverrides, preRMDOverrides2, standardRothConv, standardRothConv2, rothConvOverrides, rothConvOverrides2, rmdStartAge, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, rmdSpendMode, rmdSpendAmount, taxableGrowthDrag, additionalWithdrawal, additionalWithdrawal2, conversionTaxSource, conversionTiming, enablePostRMDConv, postRMDRothConv, postRMDConvYears, postRMDConvMode, postRMDConvOverrides, enablePostRMDConv2, postRMDRothConv2, postRMDConvYears2, postRMDConvMode2, postRMDConvOverrides2, taxModel]);
   const firstRMD = useMemo(() => {
     if (clientType === 'joint' && displayData2) {
       for (let i = 0; i < displayData.length; i++) {
@@ -5930,14 +6178,29 @@ const App = () => {
   // side-account cash the tax bill actually consumes.
   const [breakEvenMetric, setBreakEvenMetric] = useState('wealth'); // 'tax' | 'wealth'
 
+  // Rate applied to money still in the Traditional account when comparing after-tax wealth.
+  // Imported mode: the average rate the no-conversion baseline pays on its own withdrawals.
+  const leftoverTaxPct = useMemo(() => {
+    if (!taxModel) return Number(fedTaxRate) + Number(stateTaxRate);
+    const rows = [...beBaseData, ...(beBaseData2 || [])], drawn = rows.reduce((a, r) => a + r.withdrawal, 0);
+    if (drawn > 0) return rows.reduce((a, r) => a + r.withdrawalTax, 0) / drawn * 100;
+    return taxModel.taxOn(beBaseData[beBaseData.length - 1]?.year || currentYear, 50000, 0).withdrawalTax / 500;
+  }, [taxModel, fedTaxRate, stateTaxRate, beBaseData, beBaseData2]);
+  // Average tax rate on the first planned conversion, before or after RMDs begin.
+  const conversionTaxPct = (rows, afterRMD) => {
+    if (!taxModel) return fedTaxRate + stateTaxRate;
+    const row = (rows || []).find(r => r.conversion > 0 && r.isRMD === afterRMD);
+    return row ? (row.conversionTax + row.earlyPenalty) / row.conversion * 100 : 0;
+  };
   const breakEven = useMemo(() => {
     const isJointBE = clientType === 'joint' && !!beConvData2;
     const trackOpts = {
       fedTaxRate,
       stateTaxRate,
       // Assumed future liquidation tax rate on the Traditional balance.
-      // Reuses the combined federal + state rate already entered.
-      liquidationTaxRate: (Number(fedTaxRate) + Number(stateTaxRate)) / 100,
+      // Flat mode reuses the combined federal + state rate already entered.
+      liquidationTaxRate: leftoverTaxPct / 100,
+      taxFromRows: !!taxModel,
       taxableGrowthDrag,
       rmdSpendMode,
       rmdSpendAmount,
@@ -5997,9 +6260,9 @@ const App = () => {
       totalConverted,
       totalConversionTax: (conv1.totalConversionTax || 0) + (conv2 ? conv2.totalConversionTax : 0),
       shortfallYears,
-      liquidationRatePct: Number(fedTaxRate) + Number(stateTaxRate)
+      liquidationRatePct: leftoverTaxPct
     };
-  }, [beConvData, beConvData2, beBaseData, beBaseData2, clientType, birthYear, birthYear2, fedTaxRate, stateTaxRate, taxableGrowthDrag, rmdSpendMode, rmdSpendAmount, conversionTaxSource]);
+  }, [beConvData, beConvData2, beBaseData, beBaseData2, clientType, birthYear, birthYear2, fedTaxRate, stateTaxRate, taxableGrowthDrag, rmdSpendMode, rmdSpendAmount, conversionTaxSource, leftoverTaxPct, taxModel]);
   const beActiveSeries = breakEven.series[breakEvenMetric];
   const beActiveCrossing = breakEven.crossing[breakEvenMetric];
   const beGhostKey = breakEvenMetric === 'tax' ? 'wealth' : 'tax';
@@ -6036,8 +6299,8 @@ const App = () => {
       if (isJoint) {
         const c1UseJoint = client1SpouseIsBeneficiary && birthYear2 - birthYear > 10;
         const c2UseJoint = client2SpouseIsBeneficiary && birthYear - birthYear2 > 10;
-        const proj1 = calculateProjection(birthYear, currentBalance, fixedSequence, standardPreRMD, {}, annualConv, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c1UseJoint ? birthYear2 : null, c1UseJoint, additionalWithdrawal, conversionTaxSource, 0, 0, {}, conversionTiming);
-        const proj2 = calculateProjection(birthYear2, currentBalance2, fixedSequence, standardPreRMD2, preRMDOverrides2, standardRothConv2, rothConvOverrides2, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c2UseJoint ? birthYear : null, c2UseJoint, additionalWithdrawal2, conversionTaxSource, 0, 0, {}, conversionTiming);
+        const proj1 = calculateProjection(birthYear, currentBalance, fixedSequence, standardPreRMD, {}, annualConv, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c1UseJoint ? birthYear2 : null, c1UseJoint, additionalWithdrawal, conversionTaxSource, 0, 0, {}, conversionTiming, taxModel);
+        const proj2 = calculateProjection(birthYear2, currentBalance2, fixedSequence, standardPreRMD2, preRMDOverrides2, standardRothConv2, rothConvOverrides2, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, c2UseJoint ? birthYear : null, c2UseJoint, additionalWithdrawal2, conversionTaxSource, 0, 0, {}, conversionTiming, taxModelAfter(taxModel, proj1));
         const ew1 = calculateEndWealth(proj1.data, rmdSpendMode, rmdSpendAmount, taxableGrowthDrag, fedTaxRate, stateTaxRate);
         const ew2 = calculateEndWealth(proj2.data, rmdSpendMode, rmdSpendAmount, taxableGrowthDrag, fedTaxRate, stateTaxRate);
         return {
@@ -6049,7 +6312,7 @@ const App = () => {
           finalTaxableBalance: ew1.finalTaxableBalance + ew2.finalTaxableBalance
         };
       } else {
-        const proj = calculateProjection(birthYear, totalTraditionalBalance, fixedSequence, standardPreRMD, {}, annualConv, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, null, false, additionalWithdrawal, conversionTaxSource, 0, 0, {}, conversionTiming);
+        const proj = calculateProjection(birthYear, totalTraditionalBalance, fixedSequence, standardPreRMD, {}, annualConv, {}, rmdStartAge, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, null, false, additionalWithdrawal, conversionTaxSource, 0, 0, {}, conversionTiming, taxModel);
         const ew = calculateEndWealth(proj.data, rmdSpendMode, rmdSpendAmount, taxableGrowthDrag, fedTaxRate, stateTaxRate);
         return {
           ...proj,
@@ -6137,7 +6400,7 @@ const App = () => {
       actualTaxTaxesPaid: actualTaxRun ? actualTaxRun.totalTaxesPaid : null,
       actualRmdRMDTaken: actualRmdRun ? actualRmdRun.totalRMDTaken : null
     };
-  }, [birthYear, birthYear2, clientType, client1SpouseIsBeneficiary, client2SpouseIsBeneficiary, currentBalance, currentBalance2, totalTraditionalBalance, standardPreRMD, standardPreRMD2, preRMDOverrides2, standardRothConv2, rothConvOverrides2, rmdStartAge, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, additionalWithdrawal, additionalWithdrawal2, conversionTaxSource, conversionTiming, yearsUntilRMD, yearsUntilRMD2, rmdGoalAmount, rmdGoalMode, rateOfReturn, rmdSpendMode, rmdSpendAmount, taxableGrowthDrag, taxSavingsGoal]);
+  }, [birthYear, birthYear2, clientType, client1SpouseIsBeneficiary, client2SpouseIsBeneficiary, currentBalance, currentBalance2, totalTraditionalBalance, standardPreRMD, standardPreRMD2, preRMDOverrides2, standardRothConv2, rothConvOverrides2, rmdStartAge, rmdStartAge2, endAge, fedTaxRate, stateTaxRate, delayFirstRMD, additionalWithdrawal, additionalWithdrawal2, conversionTaxSource, conversionTiming, yearsUntilRMD, yearsUntilRMD2, rmdGoalAmount, rmdGoalMode, rateOfReturn, rmdSpendMode, rmdSpendAmount, taxableGrowthDrag, taxSavingsGoal, taxModel]);
 
   // Opus 2026-10-25 (FA-03 follow-up): quote client names with commas/quotes/line breaks and
   // encode the whole data URI so a "#" or "%" in a name cannot cut the file short.
@@ -6205,6 +6468,9 @@ const App = () => {
     standardRothConv2,
     fedTaxRate,
     stateTaxRate,
+    taxMode,
+    taxSource,
+    taxSettings,
     returnMode,
     rateOfReturn,
     preRMDOverrides,
@@ -6287,6 +6553,10 @@ const App = () => {
     setStandardRothConv(d.standardRothConv ?? 0);
     setFedTaxRate(d.fedTaxRate ?? 22);
     setStateTaxRate(d.stateTaxRate ?? 5);
+    const savedTax = DMWPData.object(d.taxSource) && DMWPData.object(d.taxSource.data) ? d.taxSource : null;
+    setTaxSource(savedTax);
+    setTaxSettings({ ...defaultTaxSettings(savedTax ? savedTax.data : {}), ...(DMWPData.object(d.taxSettings) ? d.taxSettings : {}) });
+    setTaxMode(savedTax && d.taxMode === 'imported' ? 'imported' : 'flat');
     setReturnMode(d.returnMode || 'fixed');
     setRateOfReturn(d.rateOfReturn ?? 6.0);
     setPreRMDOverrides(d.preRMDOverrides || {});
@@ -6426,7 +6696,32 @@ const App = () => {
     accept: ".json",
     className: "hidden",
     onChange: handleImportJSON
-  }))))), /*#__PURE__*/React.createElement("div", {
+  }))))), /*#__PURE__*/React.createElement(TaxSourceCard, {
+    mode: taxMode,
+    setMode: mode => {
+      refreshTaxSources();
+      setTaxMode(mode);
+    },
+    source: taxSource,
+    sources: taxSources,
+    refresh: refreshTaxSources,
+    onPick: pickTaxSource,
+    settings: taxSettings,
+    setSettings: setTaxSettings,
+    model: taxModel,
+    pending: taxPending,
+    error: taxFailed ? taxError.message : '',
+    flatText: `Every withdrawal and conversion is taxed at ${fedTaxRate + stateTaxRate}% (${fedTaxRate}% federal, ${stateTaxRate}% state). Change the rates under Client & strategy inputs.`,
+    labels: [getClient1Label(), getClient2Label()],
+    birthYears: [birthYear, clientType === 'joint' ? birthYear2 : taxSource?.data.spouseBirthYear || birthYear],
+    rmdStartAges: [rmdStartAge, clientType === 'joint' ? rmdStartAge2 : getRMDStartAge(taxSource?.data.spouseBirthYear || birthYear)],
+    conversions: [standardRothConv, standardRothConv2],
+    onUseConversion: amounts => {
+      setStandardRothConv(amounts[0]);
+      if (clientType === 'joint') setStandardRothConv2(amounts[1]);
+    },
+    growthText: `Federal brackets and AMT and QBI limits grow ${bracketGrowthPct}% a year and Social Security ${colaPct}% a year; change these under Bracket & COLA growth.`
+  }), /*#__PURE__*/React.createElement("div", {
     className: "roth-planning-workspace"
   }, /*#__PURE__*/React.createElement("details", {
     className: "roth-setup"
@@ -6684,7 +6979,9 @@ const App = () => {
     className: "block text-xs font-bold text-brand-navy mb-2 uppercase flex items-center gap-2"
   }, /*#__PURE__*/React.createElement(Percent, {
     className: "w-4 h-4"
-  }), "Est. Tax Rates"), /*#__PURE__*/React.createElement("div", {
+  }), "Est. Tax Rates"), taxMode === 'imported' ? /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-gray-600 mb-2"
+  }, taxModel ? "Not in use. Taxes come from the imported tax data above." : "In use until the imported tax data above is ready.") : null, /*#__PURE__*/React.createElement("div", {
     className: "grid grid-cols-2 gap-3"
   }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
     className: "block text-xs font-semibold text-gray-600 mb-1"
@@ -6757,7 +7054,7 @@ const App = () => {
     className: "text-[10px] text-gray-500 mt-1 pl-1"
   }, "Net to Roth: ", /*#__PURE__*/React.createElement("span", {
     className: "font-bold text-brand-navy"
-  }, formatCurrency(standardRothConv * (1 - (fedTaxRate + stateTaxRate) / 100))), " after tax")), /*#__PURE__*/React.createElement("div", {
+  }, formatCurrency(standardRothConv * (1 - conversionTaxPct(displayData, false) / 100))), " after tax")), /*#__PURE__*/React.createElement("div", {
     className: "pt-2 border-t border-gray-100"
   }, /*#__PURE__*/React.createElement("label", {
     className: "block text-[10px] font-bold text-gray-500 uppercase mb-1"
@@ -6873,7 +7170,7 @@ const App = () => {
     className: "text-[10px] text-gray-500 mt-1 pl-1"
   }, "Net to Roth: ", /*#__PURE__*/React.createElement("span", {
     className: "font-bold text-brand-navy"
-  }, formatCurrency(postRMDRothConv * (1 - (fedTaxRate + stateTaxRate) / 100))), " after tax")) : /*#__PURE__*/React.createElement("div", {
+  }, formatCurrency(postRMDRothConv * (1 - conversionTaxPct(displayData, true) / 100))), " after tax")) : /*#__PURE__*/React.createElement("div", {
     className: "space-y-1 max-h-48 overflow-y-auto pr-2 custom-scrollbar"
   }, Array.from({
     length: postRMDConvYears
@@ -6973,7 +7270,7 @@ const App = () => {
     className: "text-[10px] text-gray-500 mt-1 pl-1"
   }, "Net to Roth: ", /*#__PURE__*/React.createElement("span", {
     className: "font-bold text-brand-navy"
-  }, formatCurrency(standardRothConv * (1 - (fedTaxRate + stateTaxRate) / 100))), " after tax"))), yearsUntilRMD > 0 && /*#__PURE__*/React.createElement("div", {
+  }, formatCurrency(standardRothConv * (1 - conversionTaxPct(displayData, false) / 100))), " after tax"))), yearsUntilRMD > 0 && /*#__PURE__*/React.createElement("div", {
     className: "mt-3 pt-3 border-t border-blue-200"
   }, /*#__PURE__*/React.createElement("button", {
     onClick: () => setShowOverrides(!showOverrides),
@@ -7063,7 +7360,7 @@ const App = () => {
     className: "text-[10px] text-gray-500 mt-1"
   }, "Net to Roth: ", /*#__PURE__*/React.createElement("span", {
     className: "font-bold text-brand-navy"
-  }, formatCurrency(postRMDRothConv * (1 - (fedTaxRate + stateTaxRate) / 100))))) : /*#__PURE__*/React.createElement("div", {
+  }, formatCurrency(postRMDRothConv * (1 - conversionTaxPct(displayData, true) / 100))))) : /*#__PURE__*/React.createElement("div", {
     className: "space-y-1 max-h-36 overflow-y-auto pr-1 custom-scrollbar"
   }, Array.from({
     length: postRMDConvYears
@@ -7121,7 +7418,7 @@ const App = () => {
     className: "text-[10px] text-gray-500 mt-1 pl-1"
   }, "Net to Roth: ", /*#__PURE__*/React.createElement("span", {
     className: "font-bold text-brand-navy"
-  }, formatCurrency(standardRothConv2 * (1 - (fedTaxRate + stateTaxRate) / 100))), " after tax"))), (() => {
+  }, formatCurrency(standardRothConv2 * (1 - conversionTaxPct(displayData2, false) / 100))), " after tax"))), (() => {
     const c2YearsUntilRMD = rmdStartAge2 - (new Date().getFullYear() - birthYear2);
     return c2YearsUntilRMD > 0;
   })() && /*#__PURE__*/React.createElement("div", {
@@ -7214,7 +7511,7 @@ const App = () => {
     className: "text-[10px] text-gray-500 mt-1"
   }, "Net to Roth: ", /*#__PURE__*/React.createElement("span", {
     className: "font-bold text-brand-navy"
-  }, formatCurrency(postRMDRothConv2 * (1 - (fedTaxRate + stateTaxRate) / 100))))) : /*#__PURE__*/React.createElement("div", {
+  }, formatCurrency(postRMDRothConv2 * (1 - conversionTaxPct(displayData2, true) / 100))))) : /*#__PURE__*/React.createElement("div", {
     className: "space-y-1 max-h-36 overflow-y-auto pr-1 custom-scrollbar"
   }, Array.from({
     length: postRMDConvYears2
@@ -7278,7 +7575,7 @@ const App = () => {
     className: `text-lg font-bold font-mono ${rmdDifference >= 0 ? 'text-green-600' : 'text-red-600'}`
   }, rmdDifference >= 0 ? formatCurrency(rmdDifference) : `+${formatCurrency(Math.abs(rmdDifference))}`)))), /*#__PURE__*/React.createElement("p", {
     className: "text-sm text-gray-600"
-  }, "Potential bracket pressure should be evaluated in the tax calculator. This projection uses your selected flat tax rates.")), /*#__PURE__*/React.createElement(RothReportPanel, {
+  }, taxModel ? "Bracket effects on these RMDs are included through the imported tax data." : "Potential bracket pressure should be evaluated in the tax calculator. This projection uses your selected flat tax rates.")), /*#__PURE__*/React.createElement(RothReportPanel, {
     id: "survivor",
     title: "Surviving spouse",
     group: "1. Future exposure"
@@ -7758,7 +8055,7 @@ const App = () => {
         className: "font-mono"
       }, formatCurrency(Math.round(baselineTaxes))), " baseline taxes.")), /*#__PURE__*/React.createElement("div", {
         className: "bg-amber-50 border border-amber-200 rounded-lg p-2 text-[10px] text-amber-800"
-      }, "\u26A0\uFE0F ", /*#__PURE__*/React.createElement("strong", null, "Disclaimer:"), " Tax savings are estimated using the flat combined rate of ", fedTaxRate + stateTaxRate, "% entered above. Actual results will vary based on your effective marginal rate each year, changes to tax law, the composition of other taxable income (Social Security, capital gains, IRMAA thresholds), and inflation adjustments to tax brackets. This is a planning illustration only."));
+      }, "\u26A0\uFE0F ", /*#__PURE__*/React.createElement("strong", null, "Disclaimer:"), " Tax savings are estimated using ", taxModel ? "the imported tax data" : `the flat combined rate of ${fedTaxRate + stateTaxRate}% entered above`, ". Actual results will vary based on your effective marginal rate each year, changes to tax law, the composition of other taxable income (Social Security, capital gains, IRMAA thresholds), and inflation adjustments to tax brackets. This is a planning illustration only."));
     }
     return null;
   })(), /*#__PURE__*/React.createElement("div", {
@@ -9081,21 +9378,27 @@ const App = () => {
     className: "item"
   }, /*#__PURE__*/React.createElement("span", {
     className: "label"
-  }, "Federal Tax Rate:"), /*#__PURE__*/React.createElement("span", {
+  }, taxModel ? "Tax Data:" : "Federal Tax Rate:"), /*#__PURE__*/React.createElement("span", {
     className: "value"
-  }, fedTaxRate, "%")), /*#__PURE__*/React.createElement("div", {
+  }, taxModel ? taxSource.name : fedTaxRate + "%")), /*#__PURE__*/React.createElement("div", {
     className: "item"
   }, /*#__PURE__*/React.createElement("span", {
     className: "label"
-  }, "State Tax Rate:"), /*#__PURE__*/React.createElement("span", {
+  }, taxModel ? "Status, State:" : "State Tax Rate:"), /*#__PURE__*/React.createElement("span", {
     className: "value"
-  }, stateTaxRate, "%")), /*#__PURE__*/React.createElement("div", {
+  }, taxModel ? `${TAX_STATUS_NAMES[taxSource.data.filingStatus] || "Single"}, ${taxSource.data.selectedState || "none"}` : stateTaxRate + "%")), /*#__PURE__*/React.createElement("div", {
     className: "item"
   }, /*#__PURE__*/React.createElement("span", {
     className: "label"
-  }, "Combined Rate:"), /*#__PURE__*/React.createElement("span", {
+  }, taxModel ? "Average Rate, No Conversions:" : "Combined Rate:"), /*#__PURE__*/React.createElement("span", {
     className: "value"
-  }, fedTaxRate + stateTaxRate, "%")))), /*#__PURE__*/React.createElement("div", {
+  }, taxModel ? leftoverTaxPct.toFixed(1) + "%" : fedTaxRate + stateTaxRate + "%")), taxModel && /*#__PURE__*/React.createElement("div", {
+    className: "item"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "label"
+  }, "Bracket / COLA Growth:"), /*#__PURE__*/React.createElement("span", {
+    className: "value"
+  }, `${bracketGrowthPct}% / ${colaPct}% a year`)))), /*#__PURE__*/React.createElement("div", {
     className: "print-kpi-grid"
   }, /*#__PURE__*/React.createElement("div", {
     className: "print-kpi-box"
@@ -9362,7 +9665,7 @@ const App = () => {
     }, netAdvantage >= 0 ? '+' : '', formatCurrency(netAdvantage)));
   })(), /*#__PURE__*/React.createElement("div", {
     className: "print-disclaimer"
-  }, /*#__PURE__*/React.createElement("strong", null, "Disclaimer:"), " This projection is for illustrative purposes only. All calculations are estimates based on standard financial planning assumptions, the flat tax rates entered, and hypothetical investment returns. Actual results will vary due to changing tax laws, actual market performance, individual tax bracket progressions, IRMAA thresholds, and specific state rules. Please consult a qualified tax professional or financial advisor before making decisions."))), /*#__PURE__*/React.createElement(RothBaselineReport, {
+  }, /*#__PURE__*/React.createElement("strong", null, "Disclaimer:"), " This projection is for illustrative purposes only. All calculations are estimates based on standard financial planning assumptions, ", taxModel ? "the imported tax data" : "the flat tax rates entered", ", and hypothetical investment returns. Actual results will vary due to changing tax laws, actual market performance, individual tax bracket progressions, IRMAA thresholds, and specific state rules. Please consult a qualified tax professional or financial advisor before making decisions."))), /*#__PURE__*/React.createElement(RothBaselineReport, {
     data: beBaseData,
     data2: beBaseData2,
     name1: getClient1Label(),
@@ -10203,7 +10506,7 @@ const App = () => {
     style: {
       margin: '0 0 6px 0'
     }
-  }, /*#__PURE__*/React.createElement("strong", null, "Tax Rate Limitations."), " This tool applies a single flat federal and state tax rate throughout the projection period. It does not model actual marginal tax brackets, bracket changes over time, changes in tax law, the impact of other income sources, or the full complexity of individual tax situations. Actual tax liability may differ materially."), /*#__PURE__*/React.createElement("p", {
+  }, /*#__PURE__*/React.createElement("strong", null, "Tax Rate Limitations."), taxModel ? " Taxes are estimated year by year from the imported income and current law. They do not model future changes in tax law, Medicare IRMAA surcharges, a change of filing status, or the full complexity of individual tax situations." : " This tool applies a single flat federal and state tax rate throughout the projection period. It does not model actual marginal tax brackets, bracket changes over time, changes in tax law, the impact of other income sources, or the full complexity of individual tax situations.", " Actual tax liability may differ materially."), /*#__PURE__*/React.createElement("p", {
     style: {
       margin: '0 0 6px 0'
     }
