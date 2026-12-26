@@ -4550,6 +4550,11 @@ if (typeof window !== 'undefined') {
             if (e.data && e.data.type === 'STATE_UPDATE') {
                 updateHeaderGreeting();
             }
+            // A tool asks to open another one (Tax Calculator -> RMD vs Roth). Only the tool on screen may ask.
+            if (e.data && e.data.type === 'OPEN_TOOL' && e.source === document.getElementById('toolFrame').contentWindow) {
+                const link = [...document.querySelectorAll('.nav-link')].find(a => (a.getAttribute('onclick') || '').includes(`loadTool('${e.data.tool}'`));
+                if (link) link.click();
+            }
         });
 
         // Initialize
