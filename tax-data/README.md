@@ -5,8 +5,10 @@
 | File | Purpose |
 | --- | --- |
 | `tax-years.js` | Every tax year after 2026, each listing only what changed, with sources and a status note per state |
-| `build.py` | Copies `tax-years.js` into the page |
+| `tax-history.js` | Federal brackets 1990 to 2027 and Social Security COLAs, with average yearly growth. Used by the RMD vs Roth tool's "Bracket & COLA growth" card |
+| `build.py` | Copies both data files into the pages that use them |
 | `verify.py` | Runs the page offline and compares every recorded year with `golden.json` |
+| `verify-history.py` | Checks `tax-history.js` inside both pages, offline |
 | `golden.json` | Recorded results for 408 scenarios per year |
 
 The base year, 2026, lives in the page itself (`constants.js`, `state-tax-data.js` and `state-rules-2026.js` blocks). The state engines read a yearly amount with `P('ST.name', 2026 amount)`. Search the page for `P('` to see every name a new year can set.
@@ -26,7 +28,8 @@ The base year, 2026, lives in the page itself (`constants.js`, `state-tax-data.j
 4. Give every state with an income tax a `stateStatus` note. Never estimate a figure: if a state has not published, use `carried` or `partial` and say what is missing.
 5. A new rule, not just a new number, needs a code change in the page as well.
 6. Run `python3 tax-data/build.py`, then `python3 tax-data/verify.py`. Earlier years must match.
-7. Check the new year by hand against the source tables, then run `python3 tax-data/verify.py --record`.
+7. In `tax-history.js`, add the year's single and joint bracket starts, the standard deductions and the new COLA. The averages and projections update themselves. If a law moved the brackets, add a `LAW_CHANGES` note and make sure `bracketBump` still follows a line that only inflation moved. Run the build again, then `python3 tax-data/verify-history.py`.
+8. Check the new year by hand against the source tables, then run `python3 tax-data/verify.py --record`.
 
 The switch is a two-way toggle while there are two years. A third year turns it into a drop-down, newest first. The page opens on the current calendar year.
 
